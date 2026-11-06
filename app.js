@@ -151,6 +151,17 @@ const ADMIN_KEY = ADMINS[sessionStorage.getItem('lanche-admin')] ? sessionStorag
 const IS_ADMIN = !!ADMIN_KEY;
 const S = { user: IS_ADMIN ? ADMINS[ADMIN_KEY].name : readSess()?.name || '', profile: IS_ADMIN ? null : readSess(), admin: IS_ADMIN, tab: 'rel', range: '7', cart: [], askPass: false, step: 'nome', pending: null, openOrders: [], enc: { data: '', obs: '' } };
 
+/* Confirmação própria (substitui o confirm() do navegador, que alguns celulares e navegadores embutidos bloqueiam,
+   deixando o botão sem resposta). Devolve uma Promise: true = Sim, false = Não. */
+function ask(msg) {
+  return new Promise((res) => {
+    const box = $('#modal .box'), antes = box && !$('#modal').classList.contains('hidden') ? box.innerHTML : null;
+    modal(`<h2>Confirmar</h2><p class="lead" style="white-space:pre-line">${esc(msg)}</p><div class="stack"><button class="btn" id="ask-sim">Sim</button><button class="btn sec" id="ask-nao">Não</button></div>`);
+    const fim = (r) => { if (antes !== null) { $('#modal .box').innerHTML = antes; } else closeModal(); res(r); };
+    $('#ask-sim').onclick = () => { if (antes === null) closeModal(); res(true); };
+    $('#ask-nao').onclick = () => fim(false);
+  });
+}
 function toast(m) { const t = $('#toast'); t.textContent = m; t.classList.remove('hidden'); setTimeout(() => t.classList.add('hidden'), 2200); }
 function modal(html) { const m = $('#modal'); m.innerHTML = `<div class="box">${html}</div>`; m.classList.remove('hidden'); m.onclick = (e) => { if (e.target === m) closeModal(); }; }
 function closeModal() { $('#modal').classList.add('hidden'); }
@@ -484,7 +495,7 @@ async function checkoutRun(method) {
   const order = { id: uid(), customer: S.user, items: calcPedido(S.cart).lines, total: cartTotal(), status: 'pending', method, createdAt: Date.now(), paidAt: null };
   if (enc) order.encomenda = enc;
   const parecido = S.openOrders.find((x) => sigItens(x.items) === sigItens(order.items) && Math.abs(x.total - order.total) < 0.005 && Date.now() - x.createdAt < 30 * 60000 && (x.clientPaid || x.method === 'maquininha'));
-  if (parecido && !confirm('Você já fez um pedido igual (' + money(parecido.total) + ') há poucos minutos. Fazer outro mesmo assim?')) return;
+  if (parecido && !await ask('Você já fez um pedido igual (' + money(parecido.total) + ') há poucos minutos. Fazer outro mesmo assim?')) return;
   if (method === 'infinitepay') {
     try {
       const r = await fetch(IP_API + '/links', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
@@ -543,10 +554,10 @@ const openBanner = () => S.openOrders.map((o) => o.method === 'maquininha'
   : `<div class="aberto"><div><b>Pedido em aberto · ${money(o.total)}</b><br><small>${new Date(o.createdAt).toLocaleString('pt-BR')} · ${itemsText(o)}</small></div>
     <div class="acts"><button class="btn sm" onclick="pixModal('${o.id}')">Pagar com Pix</button><button class="btn ok sm" onclick="clientePagou('${o.id}')">Já paguei</button><button class="btn sec sm" onclick="alterarPedido('${o.id}')">Alterar</button><button class="btn sec sm" onclick="cancelOpen('${o.id}')">Cancelar</button></div></div>`).join('');
 // Retoma o pagamento de um pedido em aberto (mesmo link da InfinitePay, ou o Pix) em vez de criar outro pedido
-function continuar(id) {
+async function continuar(id) {
   const o = S.openOrders.find((x) => x.id === id);
   if (!o) return;
-  if (!confirm('Você vai pagar o pedido ANTERIOR: ' + o.items.map((i) => i.qty + '× ' + i.name).join(', ') + ' — valor ' + money(o.total) + '. Confirma?')) return;
+  if (!await ask('Você vai pagar o pedido ANTERIOR: ' + o.items.map((i) => i.qty + '× ' + i.name).join(', ') + ' — valor ' + money(o.total) + '. Confirma?')) return;
   if (o.method === 'infinitepay' && o.payUrl) { location.href = o.payUrl; return; }
   closeModal(); pixModal(o);
 }
@@ -554,8 +565,8 @@ function continuar(id) {
 async function alterarPedido(id) {
   const o = S.openOrders.find((x) => x.id === id);
   if (!o) return;
-  if (S.cart.length && !confirm('Seu pedido atual será substituído pelos itens deste. Continuar?')) return;
-  if (!confirm('Alterar este pedido? Se você já pagou, não altere: fale com o Matheus.')) return;
+  if (S.cart.length && !await ask('Seu pedido atual será substituído pelos itens deste. Continuar?')) return;
+  if (!await ask('Alterar este pedido? Se você já pagou, não altere: fale com o Matheus.')) return;
   try { await Store.cancelOrder(o, 'alterado'); } catch (e) { return toast(e.message === 'MUDOU' ? 'Esse pedido já foi pago ou alterado.' : 'Não foi possível alterar. Tente de novo.'); }
   saveOpen(openIds().filter((x) => x !== id)); S.openOrders = S.openOrders.filter((x) => x.id !== id);
   S.cart = o.items.map((i) => ({ productId: i.productId, name: i.name, flavor: i.flavor, price: i.price, cost: i.cost || 0, qty: i.qty, enc: !!o.encomenda }));
@@ -565,14 +576,14 @@ async function alterarPedido(id) {
 async function desfazerPix(id) {
   let o; try { o = await getOrder(id); } catch (e) { return toast('Sem conexão. Tente de novo.'); }
   if (!o || o.status !== 'pending') { await checkOpen(); return render(); }
-  if (!confirm('Desfazer o aviso de pagamento? O pedido volta a ficar em aberto.')) return;
+  if (!await ask('Desfazer o aviso de pagamento? O pedido volta a ficar em aberto.')) return;
   try { await Store.put('orders', { ...o, clientPaid: false, clientPaidAt: null }); } catch (e) { return toast('Não foi possível desfazer. Tente de novo.'); }
   S.openOrders = S.openOrders.map((x) => (x.id === id ? { ...o, clientPaid: false } : x)); render(); toast('Pedido voltou para em aberto');
 }
 async function cancelOpen(id, depois) {
   const o = S.openOrders.find((x) => x.id === id);
   if (!o) return;
-  if (!depois && !confirm('Cancelar este pedido? Se você já pagou, não cancele: fale com o Matheus.')) return;
+  if (!depois && !await ask('Cancelar este pedido? Se você já pagou, não cancele: fale com o Matheus.')) return;
   try { await Store.cancelOrder(o, 'cliente'); } catch (e) {
     if (e.message !== 'MUDOU') return toast('Não foi possível cancelar. Tente de novo.');
     await checkOpen(); render(); return toast('Esse pedido já foi pago ou alterado, então não foi cancelado.');
@@ -602,7 +613,7 @@ async function jaPagueiEContinuar(id, method) {
   await checkOpen(); closeModal(); openCart(); checkout(method);
 }
 async function cancelarETrocar(id, method) {
-  if (!confirm('Cancelar o pedido anterior? Se você já pagou, não cancele: fale com o Matheus.')) return;
+  if (!await ask('Cancelar o pedido anterior? Se você já pagou, não cancele: fale com o Matheus.')) return;
   await cancelOpen(id, true); openCart(); checkout(method);
 }
 function pixModal(x) {
@@ -678,7 +689,7 @@ const temDup = (os) => grupoDup(os).length > 0;
 async function limparDup(c) {
   const grupos = grupoDup(Store.data.orders.filter((o) => o.customer === c)), extra = grupos.reduce((a, l) => a + l.length - 1, 0);
   if (!extra) return toast('Nenhum duplicado');
-  if (!confirm('Cancelar ' + extra + ' pedido(s) duplicado(s) de ' + c + '? Em cada grupo fica 1 pedido (o que o cliente avisou que pagou) e as unidades dos outros voltam ao estoque.')) return;
+  if (!await ask('Cancelar ' + extra + ' pedido(s) duplicado(s) de ' + c + '? Em cada grupo fica 1 pedido (o que o cliente avisou que pagou) e as unidades dos outros voltam ao estoque.')) return;
   let n = 0;
   for (const l of grupos) {
     const ord = l.slice().sort((a, b) => Number(!!b.clientPaid) - Number(!!a.clientPaid) || (a.clientPaidAt || 1e15) - (b.clientPaidAt || 1e15) || a.createdAt - b.createdAt);
@@ -687,10 +698,10 @@ async function limparDup(c) {
   render(); toast(n + ' duplicado(s) cancelado(s)');
 }
 async function markPaid(id) { const o = Store.data.orders.find((x) => x.id === id); await Store.put('orders', baixa(o)); toast(aConferir(o) ? 'Pix conferido e pedido baixado' : 'Marcado como pago'); }
-async function payAll(c) { if (!confirm(`Marcar tudo de ${c} como pago?`)) return; for (const o of Store.data.orders.filter((x) => x.customer === c && x.status !== 'paid' && x.status !== 'cancelled')) await Store.put('orders', baixa(o)); }
+async function payAll(c) { if (!await ask(`Marcar tudo de ${c} como pago?`)) return; for (const o of Store.data.orders.filter((x) => x.customer === c && x.status !== 'paid' && x.status !== 'cancelled')) await Store.put('orders', baixa(o)); }
 async function naoCaiu(id) {
   const o = Store.data.orders.find((x) => x.id === id);
-  if (!confirm(`O Pix de ${o.customer} (${money(o.total)}) não apareceu no extrato? O pedido volta a ficar em aberto para o cliente.`)) return;
+  if (!await ask(`O Pix de ${o.customer} (${money(o.total)}) não apareceu no extrato? O pedido volta a ficar em aberto para o cliente.`)) return;
   await Store.put('orders', { ...o, clientPaid: false, naoCaiuEm: Date.now(), naoCaiuPor: S.user }); toast('Pedido voltou para em aberto');
 }
 
@@ -751,7 +762,7 @@ async function saveProd(id) {
   await Store.put('products', { id: id || uid(), name, price, flavors: $('#pf').value.split(',').map((s) => s.trim()).filter(Boolean), photo: editPhoto, active: $('#pa').checked, cost: parseFloat($('#pc').value) || 0, desc: $('#pdesc').value.trim(), track: $('#pt').checked, novo: $('#pnov').checked, promo: $('#pprom').checked || $('#pl2').checked, leve2: $('#pl2').checked, oldPrice: parseFloat($('#pold').value) || 0, cat: $('#pcat').value.trim().replace(/\s+/g, ' ') || 'Outros' });
   closeModal(); render(); toast('Produto salvo');
 }
-async function delProd(id) { if (!confirm('Excluir este produto?')) return; await Store.remove('products', id); closeModal(); render(); }
+async function delProd(id) { if (!await ask('Excluir este produto?')) return; await Store.remove('products', id); closeModal(); render(); }
 
 /* --- gestão: estoque, compras e resultado --- */
 const rangeFrom = () => (S.range === 'all' ? 0 : S.range === '1' ? new Date().setHours(0, 0, 0, 0) : Date.now() - Number(S.range) * 86400000);
@@ -1044,7 +1055,7 @@ async function saveCompra(id) {
   await Store.put('purchases', { id: id || uid(), date, description, category: $('#ccat').value, supplier: $('#csup').value.trim(), value, createdAt: old?.createdAt || Date.now() });
   closeModal(); render(); toast('Compra salva');
 }
-async function delCompra(id) { if (!confirm('Excluir esta compra?')) return; await Store.remove('purchases', id); closeModal(); render(); }
+async function delCompra(id) { if (!await ask('Excluir esta compra?')) return; await Store.remove('purchases', id); closeModal(); render(); }
 
 function tabRes() {
   const from = rangeFrom(), fromD = dayKey(from);
@@ -1124,7 +1135,7 @@ function detail(kind, cat) {
 }
 async function cancelOrd(id) {
   const o = Store.data.orders.find((x) => x.id === id);
-  if (!confirm('Cancelar este pedido? As unidades voltam para o estoque.')) return;
+  if (!await ask('Cancelar este pedido? As unidades voltam para o estoque.')) return;
   try { await Store.cancelOrder(o); toast('Pedido cancelado'); } catch (e) { toast(e.message === 'MUDOU' ? 'Esse pedido já foi alterado. Atualize a tela.' : stockMsg(e)); }
 }
 
