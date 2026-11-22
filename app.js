@@ -428,6 +428,10 @@ function addCart(p, flavor) {
   closeModal(); toast('Adicionado'); render();
 }
 const minEncData = () => { const d = new Date(); d.setDate(d.getDate() + ENC_MIN_DIAS + (d.getHours() >= ENC_LIMITE_HORA ? 1 : 0)); return dayKey(d.getTime()); };
+// Prazo da encomenda: precisa estar PAGA até as 21h do dia anterior à retirada; sem pagamento ela não vale
+const encPrazoTs = (o) => { const [y, m, d] = o.encomenda.data.split('-').map(Number); return new Date(y, m - 1, d - 1, ENC_LIMITE_HORA, 0, 0).getTime(); };
+const encVencida = (o) => !!o.encomenda && o.status === 'pending' && Date.now() > encPrazoTs(o);
+const encNota = (o) => (o.encomenda ? (encVencida(o) ? `<br><b class="enc-venc">📅 Encomenda para ${dayLabel(o.encomenda.data)}: o prazo de pagamento passou. Sem pagamento ela não vale. Cancele e faça de novo para outra data.</b>` : `<br><b class="enc-nota">📅 Encomenda para ${dayLabel(o.encomenda.data)}: só vale depois de paga (até as ${ENC_LIMITE_HORA}h do dia anterior).</b>`) : '');
 const passouLimite = () => new Date().getHours() >= ENC_LIMITE_HORA;
 const encAviso = () => (passouLimite() ? `Já passou das ${ENC_LIMITE_HORA}h: as encomendas para amanhã estão encerradas. A primeira data disponível é <b>${dayLabel(minEncData())}</b>.` : `Pedidos para amanhã até as <b>${ENC_LIMITE_HORA}h de hoje</b>. Primeira data disponível: <b>${dayLabel(minEncData())}</b>.`);
 const encForcado = () => S.cart.some((i) => i.enc); // item da categoria Encomendas: o pedido inteiro vira encomenda
@@ -555,13 +559,13 @@ async function checkOpen() {
   if (S.user && !S.admin && $('#modal').classList.contains('hidden')) renderMenu();
 }
 const openBanner = () => S.openOrders.map((o) => o.method === 'maquininha'
-  ? `<div class="aberto"><div><b>Pedido para pagar no balcão · ${money(o.total)}</b><br><small>${new Date(o.createdAt).toLocaleString('pt-BR')} · ${itemsText(o)}</small></div><div class="acts"><button class="btn sec sm" onclick="alterarPedido('${o.id}')">Alterar</button><button class="btn sec sm" onclick="cancelOpen('${o.id}')">Cancelar</button></div></div>`
+  ? `<div class="aberto"><div><b>Pedido para pagar no balcão · ${money(o.total)}</b><br><small>${new Date(o.createdAt).toLocaleString('pt-BR')} · ${itemsText(o)}${encNota(o)}</small></div><div class="acts"><button class="btn sec sm" onclick="alterarPedido('${o.id}')">Alterar</button><button class="btn sec sm" onclick="cancelOpen('${o.id}')">Cancelar</button></div></div>`
   : o.method === 'infinitepay'
-  ? `<div class="aberto"><div><b>Pagamento não concluído · ${money(o.total)}</b><br><small>${new Date(o.createdAt).toLocaleString('pt-BR')} · ${itemsText(o)}</small></div>
+  ? `<div class="aberto"><div><b>Pagamento não concluído · ${money(o.total)}</b><br><small>${new Date(o.createdAt).toLocaleString('pt-BR')} · ${itemsText(o)}${encNota(o)}</small></div>
     <div class="acts"><button class="btn sm" onclick="continuar('${o.id}')">Continuar o pagamento</button><button class="btn sec sm" onclick="alterarPedido('${o.id}')">Alterar</button><button class="btn sec sm" onclick="cancelOpen('${o.id}')">Cancelar pedido</button></div></div>`
   : o.clientPaid
-  ?`<div class="aberto ok"><div><b>Pix informado · ${money(o.total)}</b><br><small>${itemsText(o)} · o Matheus confere o comprovante e dá a baixa</small></div><div class="acts"><button class="btn sec sm" onclick="desfazerPix('${o.id}')">Não paguei, foi engano</button></div></div>`
-  : `<div class="aberto"><div><b>Pedido em aberto · ${money(o.total)}</b><br><small>${new Date(o.createdAt).toLocaleString('pt-BR')} · ${itemsText(o)}</small></div>
+  ?`<div class="aberto ok"><div><b>Pix informado · ${money(o.total)}</b><br><small>${itemsText(o)}${encNota(o)} · o Matheus confere o comprovante e dá a baixa</small></div><div class="acts"><button class="btn sec sm" onclick="desfazerPix('${o.id}')">Não paguei, foi engano</button></div></div>`
+  : `<div class="aberto"><div><b>Pedido em aberto · ${money(o.total)}</b><br><small>${new Date(o.createdAt).toLocaleString('pt-BR')} · ${itemsText(o)}${encNota(o)}</small></div>
     <div class="acts"><button class="btn sm" onclick="pixModal('${o.id}')">Pagar com Pix</button><button class="btn ok sm" onclick="clientePagou('${o.id}')">Já paguei</button><button class="btn sec sm" onclick="alterarPedido('${o.id}')">Alterar</button><button class="btn sec sm" onclick="cancelOpen('${o.id}')">Cancelar</button></div></div>`).join('');
 // Retoma o pagamento de um pedido em aberto (mesmo link da InfinitePay, ou o Pix) em vez de criar outro pedido
 async function continuar(id) {
@@ -795,15 +799,23 @@ function tabEst() {
     ${log.map((l) => `<tr><td>${dayLabel(l.date)}</td><td>${itemName(l.productName, l.flavor)}</td><td>${LOG_TIPO[l.type] || l.type}</td><td class="n">${l.qty > 0 ? '+' : ''}${l.qty}</td></tr>`).join('') || '<tr><td colspan=4>Nenhum lançamento ainda</td></tr>'}</table></div>`;
 }
 const encTag = (o) => (o.encomenda ? ` <span class="tag enc">Encomenda ${dayLabel(o.encomenda.data)}${o.encomenda.hora ? ' ' + esc(o.encomenda.hora) : ''}</span>` : '');
+async function cancelarVencidas() {
+  const lista = Store.data.orders.filter((o) => encVencida(o) && !o.clientPaid);
+  if (!lista.length) return toast('Nenhuma vencida para cancelar');
+  if (!await ask('Cancelar ' + lista.length + ' encomenda(s) vencida(s) sem pagamento? O estoque delas volta. As que o cliente avisou que pagou não são canceladas.')) return;
+  let n = 0; for (const o of lista) { try { await Store.cancelOrder(o, 'encomenda-vencida'); n++; } catch (e) {} }
+  render(); toast(n + ' encomenda(s) cancelada(s)');
+}
 function tabEnc() {
   const hoje = today(), os = Store.data.orders.filter((o) => o.encomenda && o.status !== 'cancelled'), chave = (o) => o.encomenda.data + ' ' + String(o.createdAt).padStart(15, '0');
   const pagas = os.filter((o) => o.status === 'paid'), espera = os.filter((o) => o.status !== 'paid').sort((a, b) => chave(a).localeCompare(chave(b)));
   const prox = pagas.filter((o) => o.encomenda.data >= hoje).sort((a, b) => chave(a).localeCompare(chave(b))), pass = pagas.filter((o) => o.encomenda.data < hoje).sort((a, b) => chave(b).localeCompare(chave(a))).slice(0, 15);
+  const venc = espera.filter((o) => encVencida(o) && !o.clientPaid); // vencidas e sem aviso de pagamento (as com aviso ficam para conferir o Pix)
   const fone = (o) => Store.data.customers.find((c) => c.id === nameKey(o.customer))?.phone || '';
-  const row = (o) => `<div class="panel"><div class="row plain"><div><b class="c-gold">Retirada em ${dayLabel(o.encomenda.data)}${o.encomenda.hora ? ' às ' + esc(o.encomenda.hora) : ''}</b><br><b>${esc(o.customer)}</b>${fone(o) ? ` <small>· ${esc(fone(o))}</small>` : ''}<br>${itemsText(o)}${o.encomenda.obs ? `<br><small>Obs.: ${esc(o.encomenda.obs)}</small>` : ''}<br><span class="tag ${aConferir(o) ? 'conf' : ''}">${ordLabel(o)}</span></div>
+  const row = (o) => `<div class="panel"><div class="row plain"><div><b class="c-gold">Retirada em ${dayLabel(o.encomenda.data)}${o.encomenda.hora ? ' às ' + esc(o.encomenda.hora) : ''}</b><br><b>${esc(o.customer)}</b>${fone(o) ? ` <small>· ${esc(fone(o))}</small>` : ''}<br>${itemsText(o)}${o.encomenda.obs ? `<br><small>Obs.: ${esc(o.encomenda.obs)}</small>` : ''}<br><span class="tag ${aConferir(o) ? 'conf' : ''}">${ordLabel(o)}</span>${encVencida(o) ? ' <span class="tag dup">Prazo passou: sem pagamento não vale</span>' : ''}</div>
     <div class="r"><b>${money(o.total)}</b>${o.status !== 'paid' ? `<div class="acts col"><button class="btn ok sm" onclick="markPaid('${o.id}')">${aConferir(o) ? 'Confirmar Pix' : 'Pago'}</button><button class="btn del sm" onclick="cancelOrd('${o.id}')">Cancelar</button></div>` : ''}</div></div></div>`;
   $('#tab').innerHTML = `<h3 class="cath">Para fazer · pagas <small>(${prox.length})</small></h3>${prox.map(row).join('') || '<p class="empty">Nenhuma encomenda paga para fazer.</p>'}
-    ${espera.length ? `<h3 class="cath">Aguardando pagamento · não fazer ainda <small>(${espera.length})</small></h3>${espera.map(row).join('')}` : ''}
+    ${espera.length ? `<h3 class="cath">Aguardando pagamento · não fazer ainda <small>(${espera.length})</small></h3><p class="hint">Encomenda só vale depois de paga. Estas ainda não valem.</p>${venc.length ? `<button class="btn sec sm" onclick="cancelarVencidas()">Cancelar ${venc.length} vencida(s) sem pagamento</button>` : ''}${espera.map(row).join('')}` : ''}
     ${pass.length ? `<h3 class="cath">Anteriores</h3>${pass.map(row).join('')}` : ''}`;
 }
 
