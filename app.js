@@ -241,6 +241,7 @@ function logout() { sessionStorage.removeItem('lanche-promo-visto'); sessionStor
 const CAT_COMBO = 'Combos', CAT_ENC = 'Encomendas';
 const CATP = [CAT_COMBO, 'Entradas', 'Refeições', 'Lanches', 'Acompanhamentos', 'Bebidas', 'Sobremesas', 'Cafés', 'Outros', CAT_ENC];
 const ENC_MIN_DIAS = 1; // antecedência mínima de uma encomenda (dias)
+const ENC_LIMITE_HORA = 21; // pedido para o dia seguinte só até as 21h (depois disso, a 1ª data livre passa para o outro dia)
 const isEnc = (p) => (p.cat || '').trim() === CAT_ENC;
 const catOf = (p) => (p.cat || '').trim() || 'Outros';
 // categorias digitadas pelo gestor entram depois das fixas; "Outros" fica sempre por último
@@ -389,10 +390,10 @@ function renderMenu() {
       ${out(p) ? '' : `<button class="add" onclick="event.stopPropagation();pick('${p.id}')" aria-label="Adicionar ${esc(p.name)}">${p.flavors?.length ? 'Escolher sabor' : '+ Adicionar'}</button>`}</div></div>`;
   $('#app').innerHTML = `<div class="top"><div class="brand"><img src="icon-192.png" alt="" class="mini"><div><span class="eyebrow">L&amp;M Lanches</span><h1>Olá, ${esc(S.user)}</h1></div></div><button class="ghost" onclick="logout()">Sair</button></div>
     ${grupos.length > 1 ? `<div class="cats">${promos.length ? '<button class="cat-promo" onclick="irCat(&quot;cat-promocoes&quot;)">🔥 Promoções</button>' : ''}${novos.length ? '<button class="cat-nov" onclick="irCat(&quot;cat-novidades&quot;)">✨ Novidades</button>' : ''}${grupos.map(([c]) => `<button onclick="irCat('${catId(c)}')">${esc(c)}</button>`).join('')}</div>` : ''}
-    <div class="wrap">${pwaBanner()}${openBanner()}${grupos.length ? '' : '<p class="empty">Nenhum produto cadastrado ainda.</p>'}
+    <div class="wrap">${pwaBanner()}${openBanner()}${grupos.length ? `<p class="hint enc-info">📅 <b>Qualquer produto pode ser encomendado</b> para outro dia: ao finalizar, marque <b>Encomendar para outra data</b>. Pedidos até as ${ENC_LIMITE_HORA}h do dia anterior.</p>` : ''}${grupos.length ? '' : '<p class="empty">Nenhum produto cadastrado ainda.</p>'}
     ${promos.length ? `<h2 class="cath promocoes" id="cat-promocoes">🔥 Promoções</h2><div class="grid">${promos.map(card).join('')}</div>` : ''}
     ${novos.length ? `<h2 class="cath novidades" id="cat-novidades">✨ Novidades</h2><div class="grid">${novos.map(card).join('')}</div>` : ''}
-    ${grupos.map(([c, ps]) => `<h2 class="cath" id="${catId(c)}">${esc(c)}</h2>${c === CAT_ENC ? '<p class="hint enc-hint">Feitos sob encomenda: escolha a data de retirada ao finalizar. Encomendas são pedidas separadas dos demais itens.</p>' : ''}<div class="grid">${ps.map(card).join('')}</div>`).join('')}${pwaLink()}<div class="pad"></div></div>
+    ${grupos.map(([c, ps]) => `<h2 class="cath" id="${catId(c)}">${esc(c)}</h2>${c === CAT_ENC ? '<p class="hint enc-hint">Feitos sob encomenda: escolha a data de retirada ao finalizar.</p>' : ''}<div class="grid">${ps.map(card).join('')}</div>`).join('')}${pwaLink()}<div class="pad"></div></div>
     ${n ? `<div class="cartbar" onclick="openCart()"><span>${ICON.bag} ${n} item(ns)</span><b>${money(tot)} · Ver pedido</b></div>` : ''}`;
   avalCheck();
 }
@@ -422,17 +423,26 @@ function pick(id) {
 }
 function pickFlavor(id, i) { const p = Store.data.products.find((x) => x.id === id); addCart(p, p.flavors[i]); }
 function addCart(p, flavor) {
-  if (S.cart.length && !!S.cart[0].enc !== isEnc(p)) { closeModal(); return toast(isEnc(p) ? 'Encomenda é pedida separada: finalize ou esvazie o pedido atual primeiro.' : 'Há uma encomenda no pedido. Finalize-a antes de pedir outros itens.'); }
   const l = S.cart.find((i) => i.productId === p.id && i.flavor === flavor);
   if (l) l.qty++; else S.cart.push({ productId: p.id, name: p.name, flavor, price: p.price, cost: p.cost || 0, qty: 1, enc: isEnc(p) });
   closeModal(); toast('Adicionado'); render();
 }
-const minEncData = () => dayKey(Date.now() + ENC_MIN_DIAS * 86400000);
-const encBox = () => (S.cart[0]?.enc ? `<div class="encbox"><h3>Dados da encomenda</h3>
+const minEncData = () => { const d = new Date(); d.setDate(d.getDate() + ENC_MIN_DIAS + (d.getHours() >= ENC_LIMITE_HORA ? 1 : 0)); return dayKey(d.getTime()); };
+const passouLimite = () => new Date().getHours() >= ENC_LIMITE_HORA;
+const encAviso = () => (passouLimite() ? `Já passou das ${ENC_LIMITE_HORA}h: as encomendas para amanhã estão encerradas. A primeira data disponível é <b>${dayLabel(minEncData())}</b>.` : `Pedidos para amanhã até as <b>${ENC_LIMITE_HORA}h de hoje</b>. Primeira data disponível: <b>${dayLabel(minEncData())}</b>.`);
+const encForcado = () => S.cart.some((i) => i.enc); // item da categoria Encomendas: o pedido inteiro vira encomenda
+const cartEnc = () => !!S.cart.length && (!!S.encOn || encForcado());
+function setEncOn(v) { S.encOn = !!v; openCart(); }
+const encBox = () => {
+  if (!S.cart.length) return '';
+  if (!cartEnc()) return `<label class="chk encopt"><input type="checkbox" onchange="setEncOn(this.checked)"><span>Encomendar para outra data<small>Retire em outro dia. ${encAviso()}</small></span></label>`;
+  return `<div class="encbox"><h3>Dados da encomenda</h3>
+  ${encForcado() ? '<p class="hint">Este pedido tem item sob encomenda, então todo o pedido é retirado na data escolhida.</p>' : `<label class="chk"><input type="checkbox" checked onchange="setEncOn(this.checked)"><span>Encomendar para outra data</span></label>`}
   <label class="lbl" for="edata">Data de retirada</label><input id="edata" type="date" min="${minEncData()}" value="${S.enc.data}" onchange="S.enc.data=this.value">
   <label class="lbl" for="eobs">Observações (opcional)</label><input id="eobs" placeholder="Ex.: sem cebola, escrever parabéns" value="${esc(S.enc.obs)}" oninput="S.enc.obs=this.value">
-  <p class="hint">Antecedência mínima: ${ENC_MIN_DIAS} dia(s). <b>A encomenda só é feita depois que o pagamento for confirmado.</b></p></div>` : '');
-const limpaCarrinho = () => { S.cart = []; S.enc = { data: '', obs: '' }; };
+  <p class="hint">${encAviso()} <b>A encomenda só é feita depois que o pagamento for confirmado.</b></p></div>`;
+};
+const limpaCarrinho = () => { S.cart = []; S.encOn = false; S.enc = { data: '', obs: '' }; };
 function openCart() {
   if (!S.cart.length) return closeModal();
   modal(`<h2>Seu pedido</h2>${S.cart.map((i, k) => `<div class="row"><div><span class="nm">${esc(i.name)}</span>${i.flavor ? ` <small>(${esc(i.flavor)})</small>` : ''}<br><small>${money(i.price)}</small></div>
@@ -443,10 +453,10 @@ function openCart() {
     ${encBox()}<div class="total"><span>Total</span><b>${money(cartTotal())}</b></div>
     <div class="stack"><button class="btn" onclick="payOnline()">Pagar agora: cartão, Apple Pay, Google Pay ou Pix</button>${contato() ? `<p class="hint">Contato: ${esc(contato().phone)} · ${esc(contato().email)} <a href="#" onclick="editContato();return false">alterar</a></p>` : ''}
     <button class="btn sec" onclick="checkout('pix')">Só Pix copia e cola</button>
-    ${S.cart[0]?.enc ? '' : `<button class="btn sec" onclick="checkout('maquininha')">Pagar no cartão físico (maquininha)</button>`}</div>`);
+    ${cartEnc() ? '' : `<button class="btn sec" onclick="checkout('maquininha')">Pagar no cartão físico (maquininha)</button>`}</div>`);
 }
 function qty(k, d) {
-  S.cart[k].qty += d; if (S.cart[k].qty <= 0) S.cart.splice(k, 1); render(); openCart(); }
+  S.cart[k].qty += d; if (S.cart[k].qty <= 0) S.cart.splice(k, 1); if (!S.cart.length) S.encOn = false; render(); openCart(); }
 const soDigitos = (v) => String(v || '').replace(/\D/g, '').replace(/^55(?=\d{10,11}$)/, '');
 const contato = () => (S.profile ? { phone: S.profile.phone, email: S.profile.email } : null);
 function payOnline() { checkout('infinitepay'); }
@@ -482,8 +492,8 @@ async function checkout(method) {
 async function checkoutRun(method) {
   const st = Store.data.settings;
   if (method === 'pix' && !st.pixKey) return toast('Pix ainda não configurado pelo Matheus');
-  const enc = S.cart[0]?.enc ? { data: S.enc.data, obs: (S.enc.obs || '').trim() } : null;
-  if (enc && (!enc.data || enc.data < minEncData())) return toast('Escolha a data de retirada (a partir de ' + dayLabel(minEncData()) + ')');
+  const enc = cartEnc() ? { data: S.enc.data, obs: (S.enc.obs || '').trim() } : null;
+  if (enc && (!enc.data || enc.data < minEncData())) return toast(passouLimite() && enc.data === dayKey(Date.now() + ENC_MIN_DIAS * 86400000) ? 'Passou das ' + ENC_LIMITE_HORA + 'h: encomenda para amanhã encerrada. Escolha a partir de ' + dayLabel(minEncData()) : 'Escolha a data de retirada (a partir de ' + dayLabel(minEncData()) + ')');
   if (enc && method === 'maquininha') return toast('Encomenda só é feita com pagamento antecipado: pague online ou por Pix.');
   if (method === 'infinitepay' || method === 'pix') { // um pagamento online por vez: não duplica o pedido
     await checkOpen();
@@ -569,7 +579,8 @@ async function alterarPedido(id) {
   if (!await ask('Alterar este pedido? Se você já pagou, não altere: fale com o Matheus.')) return;
   try { await Store.cancelOrder(o, 'alterado'); } catch (e) { return toast(e.message === 'MUDOU' ? 'Esse pedido já foi pago ou alterado.' : 'Não foi possível alterar. Tente de novo.'); }
   saveOpen(openIds().filter((x) => x !== id)); S.openOrders = S.openOrders.filter((x) => x.id !== id);
-  S.cart = o.items.map((i) => ({ productId: i.productId, name: i.name, flavor: i.flavor, price: i.price, cost: i.cost || 0, qty: i.qty, enc: !!o.encomenda }));
+  S.cart = o.items.map((i) => ({ productId: i.productId, name: i.name, flavor: i.flavor, price: i.price, cost: i.cost || 0, qty: i.qty, enc: isEnc(Store.data.products.find((p) => p.id === i.productId) || {}) }));
+  S.encOn = !!o.encomenda;
   if (o.encomenda) S.enc = { data: o.encomenda.data, obs: o.encomenda.obs || '' };
   render(); openCart(); toast('Ajuste as quantidades e finalize de novo');
 }
@@ -814,7 +825,7 @@ function anunTexto() {
     });
     if (c === CAT_ENC) L.push('_Sob encomenda: peça com antecedência e pague para garantir._');
   });
-  L.push('', '🛒 Peça pelo link:', url, 'Pagamento por Pix ou cartão.');
+  L.push('', `📅 Encomendas para outro dia: peça até as ${ENC_LIMITE_HORA}h do dia anterior.`, '', '🛒 Peça pelo link:', url, 'Pagamento por Pix ou cartão.');
   return L.join('\n');
 }
 function anunAtualiza() { const t = $('#anutxt'); if (t) t.value = anunTexto(); }
@@ -852,7 +863,7 @@ function anunPdf() {
   </style></head><body><header><img src="${new URL('logo.png', base).href}" alt=""><h1>Cardápio<small>${esc(dia)}, ${dayLabel(d)}</small></h1></header>
     ${S.anun.recado.trim() ? `<p class="rec">${esc(S.anun.recado.trim())}</p>` : ''}
     ${grupos.map(([c, ps]) => `<h2>${esc(c)}</h2>${c === CAT_ENC ? '<div class="ds">Sob encomenda: peça com antecedência e pague para garantir.</div>' : ''}${ps.map(item).join('')}`).join('')}
-    <footer>${qr}<div>Peça pelo link: <b>${esc(base)}</b></div><div>Pagamento por Pix ou cartão.</div></footer></body></html>`;
+    <footer>${qr}<div>Peça pelo link: <b>${esc(base)}</b></div><div>Pagamento por Pix ou cartão.</div><div>Encomendas para outro dia: peça até as ${ENC_LIMITE_HORA}h do dia anterior.</div></footer></body></html>`;
   const w = window.open('', '_blank');
   if (!w) return toast('O navegador bloqueou a janela. Permita pop-ups e tente de novo.');
   w.document.open(); w.document.write(html); w.document.close();
