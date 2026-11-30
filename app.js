@@ -691,10 +691,42 @@ function tabPrazo() {
   // quem já avisou que pagou aparece primeiro: é só conferir o comprovante e dar baixa
   pend.slice().sort((a, b) => Number(aConferir(b)) - Number(aConferir(a)) || a.createdAt - b.createdAt).forEach((o) => (by[o.customer] ||= []).push(o));
   const aviso = conf.length ? `<div class="panel conf"><b>${conf.length} pedido(s) com Pix informado pelo cliente · ${money(conf.reduce((a, o) => a + o.total, 0))}</b><br><small>Confira o comprovante no extrato e clique em <b>Confirmar Pix</b> para dar a baixa. Se o Pix não caiu, clique em <b>Não caiu</b>: o pedido volta a ficar em aberto para o cliente.</small></div>` : '';
-  $('#tab').innerHTML = aviso + (Object.keys(by).length ? Object.entries(by).map(([c, os]) => `<div class="panel"><div class="row plain"><h3>${esc(c)}</h3><b class="c-gold">${money(os.reduce((a, o) => a + o.total, 0))}</b></div>
+  $('#tab').innerHTML = (pend.length ? '<div class="toolbar"><button class="btn sec sm" onclick="pendPdf()">📄 Exportar PDF dos pendentes</button></div>' : '') + aviso + (Object.keys(by).length ? Object.entries(by).map(([c, os]) => `<div class="panel"><div class="row plain"><h3>${esc(c)}</h3><b class="c-gold">${money(os.reduce((a, o) => a + o.total, 0))}</b></div>
     ${os.map((o) => `<div class="row ${aConferir(o) ? 'conf' : ''}"><div><small>${new Date(o.createdAt).toLocaleString('pt-BR')} <span class="tag ${aConferir(o) ? 'conf' : ''}">${ordLabel(o)}</span>${encTag(o)}${dup.has(o.id) ? ` <span class="tag dup">${dup.get(o.id) ? 'duplicado: já existe um igual pago' : 'possível duplicado'}</span>` : ''}</small><br>${o.items.map((i) => `${i.qty}× ${esc(i.name)}${i.flavor ? ` (${esc(i.flavor)})` : ''}`).join(', ')}${subConf(o)}</div>
     <div class="r"><b>${money(o.total)}</b><div class="acts col">${aConferir(o) ? `<button class="btn ok sm" onclick="markPaid('${o.id}')">Confirmar Pix</button><button class="btn sec sm" onclick="naoCaiu('${o.id}')">Não caiu</button>` : `<button class="btn ok sm" onclick="markPaid('${o.id}')">Pago</button><button class="btn del sm" onclick="cancelOrd('${o.id}')">Cancelar</button>`}</div></div></div>`).join('')}
     <div class="pfoot">${temDup(os) ? `<button class="btn sec sm" onclick="limparDup('${esc(c).replace(/'/g, "\'")}')">Cancelar duplicados (manter 1)</button> ` : ''}<button class="btn sec sm" onclick="payAll('${esc(c).replace(/'/g, "\\'")}')">Receber tudo de ${esc(c)}</button></div></div>`).join('') : '<p class="empty">Nenhum pedido pendente.</p>');
+}
+// PDF dos pedidos pendentes de pagamento (página de impressão: no celular/computador, escolher "Salvar como PDF")
+function pendPdf() {
+  const pend = Store.data.orders.filter((o) => o.status !== 'paid' && o.status !== 'cancelled').sort((a, b) => a.createdAt - b.createdAt);
+  if (!pend.length) return toast('Nenhum pedido pendente para exportar');
+  const por = {}; pend.forEach((o) => (por[o.customer] ||= []).push(o));
+  const soma = (l) => l.reduce((a, o) => a + o.total, 0), fone = (c) => Store.data.customers.find((x) => x.id === nameKey(c))?.phone || '';
+  const conf = pend.filter(aConferir), encs = pend.filter((o) => o.encomenda);
+  const ag = new Date(), agora = ag.toLocaleDateString('pt-BR') + ' às ' + ag.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+  const bloco = (c) => { const os = por[c];
+    return `<section><div class="ch"><b>${esc(c)}</b>${fone(c) ? ` <span class="fn">${esc(fone(c))}</span>` : ''}<span class="sb">${os.length} pedido(s) · ${money(soma(os))}</span></div>
+      <table><tr><th>Data</th><th>Itens</th><th>Situação</th><th class="n">Valor</th><th class="ck">Conf.</th></tr>
+      ${os.map((o) => `<tr><td>${new Date(o.createdAt).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}</td><td>${itemsText(o)}${o.encomenda ? `<div class="en">Encomenda · retirada ${dayLabel(o.encomenda.data)}${o.encomenda.obs ? ' · ' + esc(o.encomenda.obs) : ''}${encVencida(o) ? ' · PRAZO PASSOU' : ''}</div>` : ''}</td><td>${esc(ordLabel(o))}</td><td class="n">${money(o.total)}</td><td class="ck"><i></i></td></tr>`).join('')}</table></section>`; };
+  const html = `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>Pedidos pendentes ${dayKey(Date.now())}</title><style>
+    @page{margin:12mm}*{box-sizing:border-box}body{font-family:Arial,Helvetica,sans-serif;color:#1d1a14;margin:0;font-size:12px}
+    header{display:flex;align-items:center;gap:14px;border-bottom:3px solid #b8923a;padding-bottom:10px;margin-bottom:12px}header img{width:64px;height:64px;border-radius:50%}
+    h1{margin:0;font-size:20px}header small{display:block;color:#6b5f48;margin-top:3px}
+    .res{display:flex;gap:10px;margin:0 0 14px;flex-wrap:wrap}.res div{flex:1;min-width:120px;border:1px solid #d8c9a0;border-radius:8px;padding:8px 10px}.res b{display:block;font-size:16px;margin-top:2px}.res span{color:#6b5f48;font-size:11px}
+    section{margin:0 0 14px;break-inside:avoid}.ch{display:flex;align-items:baseline;gap:8px;background:#f4ecd8;border-left:4px solid #b8923a;padding:6px 8px;font-size:13px}.fn{color:#6b5f48;font-size:11px}.sb{margin-left:auto;font-weight:bold}
+    table{width:100%;border-collapse:collapse}th,td{padding:5px 6px;border-bottom:1px solid #e3dcc8;text-align:left;vertical-align:top}th{font-size:10px;text-transform:uppercase;color:#6b5f48}
+    td.n,th.n{text-align:right;white-space:nowrap}.ck{width:38px;text-align:center}.ck i{display:inline-block;width:13px;height:13px;border:1.5px solid #555;border-radius:3px}
+    .en{color:#2b5aa8;font-size:11px;margin-top:2px}.tot{margin-top:6px;border-top:3px solid #b8923a;padding-top:8px;text-align:right;font-size:15px}
+    footer{margin-top:10px;color:#6b5f48;font-size:10px}
+  </style></head><body><header><img src="${new URL('logo.png', location.href).href}" alt=""><div><h1>Pedidos pendentes de pagamento</h1><small>L&amp;M Lanches · gerado em ${agora}${S.admin ? ' por ' + esc(S.user) : ''}</small></div></header>
+    <div class="res"><div><span>Pedidos em aberto</span><b>${pend.length}</b></div><div><span>Valor total a receber</span><b>${money(soma(pend))}</b></div><div><span>Pix informado (conferir)</span><b>${conf.length} · ${money(soma(conf))}</b></div><div><span>Encomendas não pagas</span><b>${encs.length} · ${money(soma(encs))}</b></div></div>
+    ${Object.keys(por).sort((a, b) => a.localeCompare(b)).map(bloco).join('')}
+    <div class="tot">Total pendente: <b>${money(soma(pend))}</b></div>
+    <footer>Pedidos cancelados e já pagos não entram. "Conf." é uma caixinha para marcar à mão o que você conferiu no extrato.</footer></body></html>`;
+  const w = window.open('', '_blank');
+  if (!w) return toast('O navegador bloqueou a janela. Permita pop-ups e tente de novo.');
+  w.document.open(); w.document.write(html); w.document.close();
+  setTimeout(() => { try { w.focus(); w.print(); } catch (e) {} }, 700);
 }
 // Baixa final: registra quem conferiu e por onde o dinheiro entrou
 const baixa = (o) => ({ ...o, status: 'paid', paidAt: Date.now(), paidBy: S.user, paidWith: o.paidWith || (o.method === 'pix' ? 'pix' : o.method === 'maquininha' ? 'maquininha' : '') });
