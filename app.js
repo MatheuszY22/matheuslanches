@@ -548,21 +548,36 @@ async function getOrder(id) {
   return Store.data.orders.find((o) => o.id === id) || null;
 }
 // Relê os pedidos guardados: pago ou cancelado sai da lista; pendente continua (com ou sem aviso de pagamento)
+// Pedidos pagos deste cliente (para achar o "gêmeo" pago de um pedido que ficou pendente)
+async function pagosDoCliente() {
+  if (Store.cloud) { const q = await Store.fs.collection('orders').where('customer', '==', S.user).get(); return q.docs.map((d) => d.data()).filter((o) => o.status === 'paid'); }
+  return Store.data.orders.filter((o) => o.customer === S.user && o.status === 'paid');
+}
+// Pendente com um pedido IGUAL já pago (mesmos itens e valor, feito até 1 hora antes ou depois): é o pagamento que falhou e foi refeito.
+const gemeoPago = (o, pagos) => pagos.find((x) => x.id !== o.id && sigItens(x.items) === sigItens(o.items) && Math.abs(x.total - o.total) < 0.005 && Math.abs(x.createdAt - o.createdAt) < 3600000);
 async function checkOpen() {
   if (!S.user || S.admin) return;
-  const ids = openIds(), os = [];
+  const ids = openIds(); let os = [];
   for (const id of ids) {
     try { const o = await getOrder(id); if (o && o.status === 'pending') os.push(o); }
     catch (e) { const o = S.openOrders.find((x) => x.id === id); if (o) os.push(o); } // sem conexão: mantém o que já sabia
+  }
+  if (os.length) {
+    try {
+      const pagos = await pagosDoCliente();
+      for (const o of os.filter((x) => gemeoPago(x, pagos))) { try { await Store.cancelOrder(o, 'duplicado-de-pago'); } catch (e) {} os = os.filter((x) => x.id !== o.id); }
+    } catch (e) {} // sem conexão: tenta de novo na próxima verificação
   }
   saveOpen(os.map((o) => o.id)); S.openOrders = os;
   if (S.user && !S.admin && $('#modal').classList.contains('hidden')) renderMenu();
 }
 const openBanner = () => S.openOrders.map((o) => o.method === 'maquininha'
   ? `<div class="aberto"><div><b>Pedido para pagar no balcão · ${money(o.total)}</b><br><small>${new Date(o.createdAt).toLocaleString('pt-BR')} · ${itemsText(o)}${encNota(o)}</small></div><div class="acts"><button class="btn sec sm" onclick="alterarPedido('${o.id}')">Alterar</button><button class="btn sec sm" onclick="cancelOpen('${o.id}')">Cancelar</button></div></div>`
+  : o.method === 'infinitepay' && o.clientPaid
+  ? `<div class="aberto ok"><div><b>Pagamento informado · ${money(o.total)}</b><br><small>${itemsText(o)}${encNota(o)} · a confirmação do cartão chega sozinha em instantes; se não chegar, o Matheus ou a Luciana conferem e dão a baixa</small></div><div class="acts"><button class="btn sec sm" onclick="desfazerPix('${o.id}')">Não paguei, foi engano</button><button class="btn sec sm" onclick="cancelOpen('${o.id}')">Cancelar pedido</button></div></div>`
   : o.method === 'infinitepay'
   ? `<div class="aberto"><div><b>Pagamento não concluído · ${money(o.total)}</b><br><small>${new Date(o.createdAt).toLocaleString('pt-BR')} · ${itemsText(o)}${encNota(o)}</small></div>
-    <div class="acts"><button class="btn sm" onclick="continuar('${o.id}')">Continuar o pagamento</button><button class="btn sec sm" onclick="alterarPedido('${o.id}')">Alterar</button><button class="btn sec sm" onclick="cancelOpen('${o.id}')">Cancelar pedido</button></div></div>`
+    <div class="acts"><button class="btn sm" onclick="continuar('${o.id}')">Continuar o pagamento</button><button class="btn ok sm" onclick="clientePagou('${o.id}')">Já paguei no cartão</button><button class="btn sec sm" onclick="alterarPedido('${o.id}')">Alterar</button><button class="btn sec sm" onclick="cancelOpen('${o.id}')">Cancelar pedido</button></div></div>`
   : o.clientPaid
   ?`<div class="aberto ok"><div><b>Pix informado · ${money(o.total)}</b><br><small>${itemsText(o)}${encNota(o)} · o Matheus confere o comprovante e dá a baixa</small></div><div class="acts"><button class="btn sec sm" onclick="desfazerPix('${o.id}')">Não paguei, foi engano</button></div></div>`
   : `<div class="aberto"><div><b>Pedido em aberto · ${money(o.total)}</b><br><small>${new Date(o.createdAt).toLocaleString('pt-BR')} · ${itemsText(o)}${encNota(o)}</small></div>
@@ -654,7 +669,7 @@ async function clientePagou(id) {
     try { await Store.put('orders', o); } catch (e) { return toast('Não foi possível avisar. Tente de novo.'); }
   }
   S.openOrders = S.openOrders.map((x) => (x.id === id ? o : x)); render();
-  modal(`<h2>${ICON.check} Obrigado!</h2><p>Pedido de <b>${money(o.total)}</b> anotado como <b>pago pelo Pix</b>. O Matheus ou a Luciana conferem o comprovante e dão a baixa.</p><button class="btn" onclick="closeModal()">Ok</button>`);
+  modal(`<h2>${ICON.check} Obrigado!</h2><p>Pedido de <b>${money(o.total)}</b> anotado como <b>pago ${o.method === 'infinitepay' ? 'no cartão' : 'pelo Pix'}</b>. O Matheus ou a Luciana conferem o comprovante e dão a baixa.</p><button class="btn" onclick="closeModal()">Ok</button>`);
 }
 
 /* --- administrador --- */
@@ -690,10 +705,10 @@ function tabPrazo() {
   pend.forEach((a) => { const b = vivos.find((x) => x.id !== a.id && sig(x) === sig(a) && Math.abs(x.createdAt - a.createdAt) < 30 * 60000); if (b) dup.set(a.id, b.status === 'paid'); });
   // quem já avisou que pagou aparece primeiro: é só conferir o comprovante e dar baixa
   pend.slice().sort((a, b) => Number(aConferir(b)) - Number(aConferir(a)) || a.createdAt - b.createdAt).forEach((o) => (by[o.customer] ||= []).push(o));
-  const aviso = conf.length ? `<div class="panel conf"><b>${conf.length} pedido(s) com Pix informado pelo cliente · ${money(conf.reduce((a, o) => a + o.total, 0))}</b><br><small>Confira o comprovante no extrato e clique em <b>Confirmar Pix</b> para dar a baixa. Se o Pix não caiu, clique em <b>Não caiu</b>: o pedido volta a ficar em aberto para o cliente.</small></div>` : '';
+  const aviso = conf.length ? `<div class="panel conf"><b>${conf.length} pedido(s) com pagamento informado pelo cliente (Pix ou cartão) · ${money(conf.reduce((a, o) => a + o.total, 0))}</b><br><small>Confira no extrato ou no app da InfinitePay e clique em <b>Confirmar</b> para dar a baixa. Se o Pix não caiu, clique em <b>Não caiu</b>: o pedido volta a ficar em aberto para o cliente.</small></div>` : '';
   $('#tab').innerHTML = (pend.length ? '<div class="toolbar"><button class="btn sec sm" onclick="pendPdf()">📄 Exportar PDF dos pendentes</button></div>' : '') + aviso + (Object.keys(by).length ? Object.entries(by).map(([c, os]) => `<div class="panel"><div class="row plain"><h3>${esc(c)}</h3><b class="c-gold">${money(os.reduce((a, o) => a + o.total, 0))}</b></div>
     ${os.map((o) => `<div class="row ${aConferir(o) ? 'conf' : ''}"><div><small>${new Date(o.createdAt).toLocaleString('pt-BR')} <span class="tag ${aConferir(o) ? 'conf' : ''}">${ordLabel(o)}</span>${encTag(o)}${dup.has(o.id) ? ` <span class="tag dup">${dup.get(o.id) ? 'duplicado: já existe um igual pago' : 'possível duplicado'}</span>` : ''}</small><br>${o.items.map((i) => `${i.qty}× ${esc(i.name)}${i.flavor ? ` (${esc(i.flavor)})` : ''}`).join(', ')}${subConf(o)}</div>
-    <div class="r"><b>${money(o.total)}</b><div class="acts col">${aConferir(o) ? `<button class="btn ok sm" onclick="markPaid('${o.id}')">Confirmar Pix</button><button class="btn sec sm" onclick="naoCaiu('${o.id}')">Não caiu</button>` : `<button class="btn ok sm" onclick="markPaid('${o.id}')">Pago</button><button class="btn del sm" onclick="cancelOrd('${o.id}')">Cancelar</button>`}</div></div></div>`).join('')}
+    <div class="r"><b>${money(o.total)}</b><div class="acts col">${aConferir(o) ? `<button class="btn ok sm" onclick="markPaid('${o.id}')">${o.method === 'infinitepay' ? 'Confirmar cartão' : 'Confirmar Pix'}</button><button class="btn sec sm" onclick="naoCaiu('${o.id}')">Não caiu</button>` : `<button class="btn ok sm" onclick="markPaid('${o.id}')">Pago</button><button class="btn del sm" onclick="cancelOrd('${o.id}')">Cancelar</button>`}</div></div></div>`).join('')}
     <div class="pfoot">${temDup(os) ? `<button class="btn sec sm" onclick="limparDup('${esc(c).replace(/'/g, "\'")}')">Cancelar duplicados (manter 1)</button> ` : ''}<button class="btn sec sm" onclick="payAll('${esc(c).replace(/'/g, "\\'")}')">Receber tudo de ${esc(c)}</button></div></div>`).join('') : '<p class="empty">Nenhum pedido pendente.</p>');
 }
 // PDF dos pedidos pendentes de pagamento (página de impressão: no celular/computador, escolher "Salvar como PDF")
@@ -729,7 +744,7 @@ function pendPdf() {
   setTimeout(() => { try { w.focus(); w.print(); } catch (e) {} }, 700);
 }
 // Baixa final: registra quem conferiu e por onde o dinheiro entrou
-const baixa = (o) => ({ ...o, status: 'paid', paidAt: Date.now(), paidBy: S.user, paidWith: o.paidWith || (o.method === 'pix' ? 'pix' : o.method === 'maquininha' ? 'maquininha' : '') });
+const baixa = (o) => ({ ...o, status: 'paid', paidAt: Date.now(), paidBy: S.user, paidWith: o.paidWith || (o.method === 'pix' ? 'pix' : o.method === 'maquininha' ? 'maquininha' : o.method === 'infinitepay' ? 'infinitepay' : '') });
 // Pedidos pendentes idênticos (mesmo cliente, mesmos itens e valor)
 const grupoDup = (os) => { const g = {}; os.filter((o) => o.status === 'pending').forEach((o) => (g[sigItens(o.items) + '|' + o.total] ||= []).push(o)); return Object.values(g).filter((l) => l.length > 1); };
 const temDup = (os) => grupoDup(os).length > 0;
@@ -845,7 +860,7 @@ function tabEnc() {
   const venc = espera.filter((o) => encVencida(o) && !o.clientPaid); // vencidas e sem aviso de pagamento (as com aviso ficam para conferir o Pix)
   const fone = (o) => Store.data.customers.find((c) => c.id === nameKey(o.customer))?.phone || '';
   const row = (o) => `<div class="panel"><div class="row plain"><div><b class="c-gold">Retirada em ${dayLabel(o.encomenda.data)}${o.encomenda.hora ? ' às ' + esc(o.encomenda.hora) : ''}</b><br><b>${esc(o.customer)}</b>${fone(o) ? ` <small>· ${esc(fone(o))}</small>` : ''}<br>${itemsText(o)}${o.encomenda.obs ? `<br><small>Obs.: ${esc(o.encomenda.obs)}</small>` : ''}<br><span class="tag ${aConferir(o) ? 'conf' : ''}">${ordLabel(o)}</span>${encVencida(o) ? ' <span class="tag dup">Prazo passou: sem pagamento não vale</span>' : ''}</div>
-    <div class="r"><b>${money(o.total)}</b>${o.status !== 'paid' ? `<div class="acts col"><button class="btn ok sm" onclick="markPaid('${o.id}')">${aConferir(o) ? 'Confirmar Pix' : 'Pago'}</button><button class="btn del sm" onclick="cancelOrd('${o.id}')">Cancelar</button></div>` : ''}</div></div></div>`;
+    <div class="r"><b>${money(o.total)}</b>${o.status !== 'paid' ? `<div class="acts col"><button class="btn ok sm" onclick="markPaid('${o.id}')">${aConferir(o) ? (o.method === 'infinitepay' ? 'Confirmar cartão' : 'Confirmar Pix') : 'Pago'}</button><button class="btn del sm" onclick="cancelOrd('${o.id}')">Cancelar</button></div>` : ''}</div></div></div>`;
   $('#tab').innerHTML = `<h3 class="cath">Para fazer · pagas <small>(${prox.length})</small></h3>${prox.map(row).join('') || '<p class="empty">Nenhuma encomenda paga para fazer.</p>'}
     ${espera.length ? `<h3 class="cath">Aguardando pagamento · não fazer ainda <small>(${espera.length})</small></h3><p class="hint">Encomenda só vale depois de paga. Estas ainda não valem.</p>${venc.length ? `<button class="btn sec sm" onclick="cancelarVencidas()">Cancelar ${venc.length} vencida(s) sem pagamento</button>` : ''}${espera.map(row).join('')}` : ''}
     ${pass.length ? `<h3 class="cath">Anteriores</h3>${pass.map(row).join('')}` : ''}`;
@@ -1144,7 +1159,7 @@ function tabRes() {
     ${Object.entries(byDay).sort().reverse().map(([k, d]) => `<tr><td>${dayLabel(k)}</td><td class="n">${money(d.v)}</td><td class="n">${money(d.c)}</td><td class="n ${cor(d.v - d.c)}"><b>${money(d.v - d.c)}</b></td></tr>`).join('') || '<tr><td colspan=4>Sem movimento</td></tr>'}</table></div>`;
 }
 /* Detalhe dos cartões: abre os registros que formam cada valor, no período escolhido */
-const ordLabel = (o) => (o.status === 'paid' ? 'Pago' + (o.method === 'balcao' ? ' · balcão' : '') + ({ pix: ' (Pix)', credit_card: ' (cartão)', maquininha: ' (maquininha)', cartao: ' (cartão)', dinheiro: ' (dinheiro)' }[o.paidWith] || '') : aConferir(o) ? 'Pix informado · conferir' : o.method === 'pix' ? 'Pix aguardando' : o.method === 'infinitepay' ? 'Pagamento online não confirmado' : o.method === 'maquininha' ? 'Cartão físico (maquininha)' : o.method === 'balcao' ? 'A receber (balcão)' : 'A prazo');
+const ordLabel = (o) => (o.status === 'paid' ? 'Pago' + (o.method === 'balcao' ? ' · balcão' : '') + ({ pix: ' (Pix)', credit_card: ' (cartão)', maquininha: ' (maquininha)', cartao: ' (cartão)', dinheiro: ' (dinheiro)', infinitepay: ' (InfinitePay)' }[o.paidWith] || '') : aConferir(o) ? (o.method === 'infinitepay' ? 'Cartão informado · conferir' : 'Pix informado · conferir') : o.method === 'pix' ? 'Pix aguardando' : o.method === 'infinitepay' ? 'Pagamento online não confirmado' : o.method === 'maquininha' ? 'Cartão físico (maquininha)' : o.method === 'balcao' ? 'A receber (balcão)' : 'A prazo');
 // Sub-confirmação: o cliente avisou que pagou o Pix, mas ninguém conferiu o comprovante ainda
 const aConferir = (o) => o.status === 'pending' && o.clientPaid === true;
 const quando = (t) => new Date(t).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
