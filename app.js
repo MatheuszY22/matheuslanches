@@ -43,6 +43,7 @@ const Store = {
   /* Data de corte ("zerar tudo"): pedidos, compras e lançamentos de estoque anteriores a settings.resetAt
      continuam guardados no banco, mas não entram em relatórios, pendentes nem no resultado. */
   raw: {},
+  ready: { products: !window.FIREBASE_CONFIG }, // no modo local os produtos já estão carregados
   setCol(col, docs) { this.raw[col] = docs; this.data[col] = this.cut(col, docs); },
   cut(col, docs) { const t = this.data.settings.resetAt || 0; return t && ['orders', 'purchases', 'stockLog'].includes(col) ? docs.filter((x) => (x.createdAt || 0) >= t) : docs; },
   recut() { ['orders', 'purchases', 'stockLog'].forEach((c) => { if (this.raw[c]) this.data[c] = this.cut(c, this.raw[c]); }); },
@@ -50,7 +51,7 @@ const Store = {
     if (this.cloud) {
       firebase.initializeApp(window.FIREBASE_CONFIG);
       this.fs = firebase.firestore();
-      this.fs.collection('products').onSnapshot((s) => { this.data.products = s.docs.map((d) => d.data()); this.onChange(); });
+      this.fs.collection('products').onSnapshot((s) => { this.data.products = s.docs.map((d) => d.data()); this.ready.products = true; this.onChange(); });
       this.fs.collection('stock').onSnapshot((s) => { this.data.stock = s.docs.map((d) => d.data()); this.onChange(); });
       this.fs.doc('config/main').onSnapshot((d) => { if (d.exists) this.data.settings = { ...this.data.settings, ...d.data() }; this.recut(); this.onChange(); });
     } else {
@@ -174,7 +175,7 @@ function render() {
 }
 
 function renderLogin() {
-  const L = (title, inner) => ($('#app').innerHTML = `<div class="login"><div class="brandbox"><img src="logo.png" alt="L&M Lanches" class="logo"><span class="eyebrow">Cardápio digital</span><h1>${title}</h1><i class="rule"></i></div><div class="form">${inner}</div></div>`);
+  const L = (title, inner) => ($('#app').innerHTML = `<div class="login"><div class="brandbox"><img src="logo-320.webp" alt="L&M Lanches" class="logo" width="160" height="160"><span class="eyebrow">Cardápio digital</span><h1>${title}</h1><i class="rule"></i></div><div class="form">${inner}</div></div>`);
   if (S.step === 'pin') {
     L('Confirme que é você', `<p>O nome <b>${esc(S.pending.name)}</b> já tem cadastro. Para confirmar que é você, digite os <b>4 últimos números do celular</b> cadastrado.</p>
       <input id="pin" inputmode="numeric" maxlength="4" placeholder="Últimos 4 dígitos" autocomplete="off">
@@ -194,6 +195,7 @@ function renderLogin() {
     ${S.askPass ? '<input id="senha" type="password" placeholder="Senha do administrador">' : ''}
     <button class="btn" id="entrar">Entrar</button>`);
   const go = async () => {
+    if (S.entrando) return; // já está conferindo o nome: ignora toques repetidos
     const nome = $('#nome').value.trim().replace(/\s+/g, ' ');
     if (!nome) return toast('Digite seu nome');
     const key = nameKey(nome);
@@ -202,11 +204,15 @@ function renderLogin() {
       if ((await sha256($('#senha').value)) !== ADMINS[key].hash) return toast('Senha incorreta');
       S.admin = true; sessionStorage.setItem('lanche-admin', key); S.user = ADMINS[key].name; S.profile = null; S.askPass = false; Store.watchOrders(); return render();
     }
+    const bt = $('#entrar'), txt = bt.textContent;
+    S.entrando = true; bt.disabled = true; bt.innerHTML = '<span class="spin mini"></span> Entrando…';
+    const lento = setTimeout(() => { if (S.entrando && $('#entrar')) $('#entrar').innerHTML = '<span class="spin mini"></span> Internet lenta, aguarde…'; }, 6000);
     try {
       const c = await Store.getCustomer(key);
       if (c && localStorage.getItem('lanche-ok:' + key)) return enterCustomer(c); // este aparelho já foi confirmado
       S.pending = { key, name: nome }; S.step = c ? 'pin' : 'cad'; renderLogin();
-    } catch (e) { toast('Sem conexão. Tente de novo.'); }
+    } catch (e) { toast('Sem conexão. Confira a internet e toque em Entrar de novo.'); }
+    finally { clearTimeout(lento); S.entrando = false; const b2 = $('#entrar'); if (b2 && b2.disabled) { b2.disabled = false; b2.textContent = txt; } }
   };
   $('#entrar').onclick = go;
   $('#app').querySelectorAll('input').forEach((i) => (i.onkeydown = (e) => { if (e.key === 'Enter') go(); }));
@@ -388,9 +394,9 @@ function renderMenu() {
   const card = (p) => `<div class="prod ${out(p) ? 'off' : ''} ${p.novo && !out(p) ? 'novo' : ''} ${p.promo && !out(p) ? 'promo' : ''}" ${out(p) ? '' : `onclick="pick('${p.id}')"`}>${p.novo && !out(p) ? '<span class="selo-novo">Novidade</span>' : ''}${p.promo && !out(p) ? '<span class="selo-promo">Promoção</span>' : ''}${p.photo ? `<img src="${p.photo}" alt="">` : `<div class="ph">${ICON.dish}</div>`}
       <div class="i"><b>${esc(p.name)}</b>${p.desc ? `<small class="desc">${esc(p.desc)}</small>` : ''}${p.leve2 && !out(p) ? '<small class="l2">Compre 1, o 2º sai pela metade</small>' : ''}<span class="pr">${out(p) ? 'Esgotado' : `${p.promo && p.oldPrice > p.price ? `<s class="velho">${money(p.oldPrice)}</s> ` : ''}${money(p.price)}`}</span>${isEnc(p) ? '<small>Sob encomenda</small>' : ''}${!out(p) && p.flavors?.length ? `<small>${p.flavors.length} sabores</small>` : ''}
       ${out(p) ? '' : `<button class="add" onclick="event.stopPropagation();pick('${p.id}')" aria-label="Adicionar ${esc(p.name)}">${p.flavors?.length ? 'Escolher sabor' : '+ Adicionar'}</button>`}</div></div>`;
-  $('#app').innerHTML = `<div class="top"><div class="brand"><img src="icon-192.png" alt="" class="mini"><div><span class="eyebrow">L&amp;M Lanches</span><h1>Olá, ${esc(S.user)}</h1></div></div><button class="ghost" onclick="logout()">Sair</button></div>
+  $('#app').innerHTML = `<div class="top"><div class="brand"><img src="icon-96.webp" alt="" class="mini" width="40" height="40"><div><span class="eyebrow">L&amp;M Lanches</span><h1>Olá, ${esc(S.user)}</h1></div></div><button class="ghost" onclick="logout()">Sair</button></div>
     ${grupos.length > 1 ? `<div class="cats">${promos.length ? '<button class="cat-promo" onclick="irCat(&quot;cat-promocoes&quot;)">🔥 Promoções</button>' : ''}${novos.length ? '<button class="cat-nov" onclick="irCat(&quot;cat-novidades&quot;)">✨ Novidades</button>' : ''}${grupos.map(([c]) => `<button onclick="irCat('${catId(c)}')">${esc(c)}</button>`).join('')}</div>` : ''}
-    <div class="wrap">${pwaBanner()}${openBanner()}${grupos.length ? `<p class="hint enc-info">📅 <b>Qualquer produto pode ser encomendado</b> para outro dia: ao finalizar, marque <b>Encomendar para outra data</b>. Pedidos até as ${ENC_LIMITE_HORA}h do dia anterior.</p>` : ''}${grupos.length ? '' : '<p class="empty">Nenhum produto cadastrado ainda.</p>'}
+    <div class="wrap">${pwaBanner()}${openBanner()}${grupos.length ? `<p class="hint enc-info">📅 <b>Qualquer produto pode ser encomendado</b> para outro dia: ao finalizar, marque <b>Encomendar para outra data</b>. Pedidos até as ${ENC_LIMITE_HORA}h do dia anterior.</p>` : ''}${grupos.length ? '' : Store.ready.products ? '<p class="empty">Nenhum produto cadastrado ainda.</p>' : '<div class="carregando"><div class="spin"></div><p>Carregando o cardápio…</p><small>Com internet fraca pode levar alguns segundos.</small></div>'}
     ${promos.length ? `<h2 class="cath promocoes" id="cat-promocoes">🔥 Promoções</h2><div class="grid">${promos.map(card).join('')}</div>` : ''}
     ${novos.length ? `<h2 class="cath novidades" id="cat-novidades">✨ Novidades</h2><div class="grid">${novos.map(card).join('')}</div>` : ''}
     ${grupos.map(([c, ps]) => `<h2 class="cath" id="${catId(c)}">${esc(c)}</h2>${c === CAT_ENC ? '<p class="hint enc-hint">Feitos sob encomenda: escolha a data de retirada ao finalizar.</p>' : ''}<div class="grid">${ps.map(card).join('')}</div>`).join('')}${pwaLink()}<div class="pad"></div></div>
@@ -675,7 +681,7 @@ async function clientePagou(id) {
 /* --- administrador --- */
 function renderAdmin() {
   const tabs = [['rel', 'Relatórios'], ['res', 'Resultado'], ['vf', 'Venda por fora'], ['prazo', 'Pendentes'], ['enc', 'Encomendas'], ['anun', 'Anúncio'], ['aval', 'Avaliações'], ['cli', 'Clientes'], ['est', 'Estoque'], ['cmp', 'Compras'], ['prod', 'Produtos'], ['cfg', 'Pix'], ['qr', 'QR do cardápio']];
-  $('#app').innerHTML = `<div class="top"><div class="brand"><img src="icon-192.png" alt="" class="mini"><div><span class="eyebrow">Painel de gestão</span><h1>${esc(S.user)}</h1></div></div><button class="ghost" onclick="logout()">Sair</button></div><div class="wrap">
+  $('#app').innerHTML = `<div class="top"><div class="brand"><img src="icon-96.webp" alt="" class="mini" width="40" height="40"><div><span class="eyebrow">Painel de gestão</span><h1>${esc(S.user)}</h1></div></div><button class="ghost" onclick="logout()">Sair</button></div><div class="wrap">
     <div class="tabs">${tabs.map(([k, t]) => `<button class="${S.tab === k ? 'on' : ''}" onclick="S.tab='${k}';render()">${t}</button>`).join('')}</div><div id="tab"></div></div>`;
   ({ rel: tabRel, res: tabRes, vf: tabVenda, prazo: tabPrazo, enc: tabEnc, anun: tabAnun, aval: tabAval, cli: tabCli, est: tabEst, cmp: tabCmp, prod: tabProd, cfg: tabCfg, qr: tabQr })[S.tab]();
 }
@@ -815,8 +821,8 @@ function editProd(id) {
 // Botões de categoria do formulário: só preenchem o campo #pcat (que continua sendo o que é salvo)
 function setCat(b) { $('#pcat').value = b.textContent; syncCat(b.textContent); if ([CAT_COMBO, CAT_ENC].includes(b.textContent)) $('#pt').checked = false; } // combo e encomenda não têm estoque próprio
 function syncCat(v) { document.querySelectorAll('#catpick button').forEach((b) => b.classList.toggle('on', b.textContent === String(v).trim())); }
-function shrink(file, max = 480) {
-  return new Promise((res) => { const img = new Image(); img.onload = () => { const k = Math.min(1, max / Math.max(img.width, img.height)); const c = document.createElement('canvas'); c.width = img.width * k; c.height = img.height * k; c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); res(c.toDataURL('image/jpeg', 0.8)); }; img.src = URL.createObjectURL(file); });
+function shrink(file, max = 320) {
+  return new Promise((res) => { const img = new Image(); img.onload = () => { const k = Math.min(1, max / Math.max(img.width, img.height)); const c = document.createElement('canvas'); c.width = img.width * k; c.height = img.height * k; c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); res(c.toDataURL('image/jpeg', 0.72)); }; img.src = URL.createObjectURL(file); });
 }
 async function saveProd(id) {
   const name = $('#pn').value.trim(), price = parseFloat($('#pp').value);
