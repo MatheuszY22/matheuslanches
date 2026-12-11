@@ -27,7 +27,9 @@ async function sha256(s) {
 
 /* ---------- Estoque (por produto e sabor; só controla produtos com "Controlar estoque") ---------- */
 const stockId = (pid, flavor) => pid + '__' + (flavor ? String(flavor).normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-') : '_');
-const isTracked = (p) => !!p && p.track === true;
+// PAUSADO em 11/12/2026 a pedido do dono (nem todas as vendas passam pelo sistema). Para voltar a controlar: true + fazer inventário.
+const ESTOQUE_ATIVO = false;
+const isTracked = (p) => ESTOQUE_ATIVO && !!p && p.track === true;
 const stockQty = (pid, flavor) => Store.data.stock.find((s) => s.id === stockId(pid, flavor))?.qty || 0;
 const available = (p, flavor) => (isTracked(p) ? stockQty(p.id, flavor) : Infinity);
 const availableTotal = (p) => (!isTracked(p) ? Infinity : p.flavors?.length ? p.flavors.reduce((a, f) => a + stockQty(p.id, f), 0) : stockQty(p.id, ''));
@@ -67,6 +69,7 @@ const Store = {
   /* Mexe no estoque e grava outros documentos (pedido, histórico) de uma vez só.
      deltas: [{ id, productId, flavor, name, delta }]; falha inteira se algum item ficar negativo. */
   async applyStock(deltas, writes = [], guard, strict = true) {
+    if (this.cloud && !deltas.length && !guard) { const bt = this.fs.batch(); writes.forEach((w) => bt.set(this.fs.collection(w.col).doc(w.obj.id), w.obj)); return bt.commit(); }
     const falta = (d, cur) => new Error('ESTOQUE:' + d.name + (d.flavor ? ' (' + d.flavor + ')' : '') + ': ' + (cur > 0 ? 'só restam ' + cur : 'acabou'));
     // guard: só aplica se o pedido ainda estiver num destes status (evita devolver o estoque duas vezes)
     const mudou = (g) => !g || !guard.status.includes(g.status);
@@ -577,7 +580,8 @@ async function checkOpen() {
   saveOpen(os.map((o) => o.id)); S.openOrders = os;
   if (S.user && !S.admin && $('#modal').classList.contains('hidden')) renderMenu();
 }
-const openBanner = () => S.openOrders.map((o) => o.method === 'maquininha'
+const bannerOrders = () => { const inf = S.openOrders.filter((o) => o.clientPaid).sort((a, b) => (b.clientPaidAt || b.createdAt) - (a.clientPaidAt || a.createdAt)); return S.openOrders.filter((o) => !o.clientPaid || o === inf[0]); };
+const openBanner = () => bannerOrders().map((o) => o.method === 'maquininha'
   ? `<div class="aberto"><div><b>Pedido para pagar no balcão · ${money(o.total)}</b><br><small>${new Date(o.createdAt).toLocaleString('pt-BR')} · ${itemsText(o)}${encNota(o)}</small></div><div class="acts"><button class="btn sec sm" onclick="alterarPedido('${o.id}')">Alterar</button><button class="btn sec sm" onclick="cancelOpen('${o.id}')">Cancelar</button></div></div>`
   : o.method === 'infinitepay' && o.clientPaid
   ? `<div class="aberto ok"><div><b>Pagamento informado · ${money(o.total)}</b><br><small>${itemsText(o)}${encNota(o)} · a confirmação do cartão chega sozinha em instantes; se não chegar, o Matheus ou a Luciana conferem e dão a baixa</small></div><div class="acts"><button class="btn sec sm" onclick="desfazerPix('${o.id}')">Não paguei, foi engano</button><button class="btn sec sm" onclick="cancelOpen('${o.id}')">Cancelar pedido</button></div></div>`
@@ -809,7 +813,7 @@ function editProd(id) {
     <div><label class="lbl" for="pc">Custo unitário (R$)</label><input id="pc" type="number" step="0.01" min="0" placeholder="Quanto custa fazer 1" value="${p.cost || ''}"></div></div>
     <label class="lbl" for="pf">Sabores</label><input id="pf" placeholder="Separados por vírgula (deixe vazio se não tiver)" value="${esc((p.flavors || []).join(', '))}">
     <label class="lbl" for="pimg">Foto</label><div class="photo"><input id="pimg" type="file" accept="image/*"><img id="prev" src="${editPhoto}" alt="" style="${editPhoto ? '' : 'display:none'}"></div>
-    <label class="chk"><input type="checkbox" id="pt" ${p.track === true ? 'checked' : ''}><span>Controlar estoque<small>Só vende o que foi lançado como produção</small></span></label>
+    <label class="chk" ${ESTOQUE_ATIVO ? '' : 'style="display:none"'}><input type="checkbox" id="pt" ${p.track === true ? 'checked' : ''}><span>Controlar estoque<small>Só vende o que foi lançado como produção</small></span></label>
     <label class="chk"><input type="checkbox" id="pprom" ${p.promo ? 'checked' : ''}><span>Promoção<small>Destaca no cardápio e avisa o cliente quando ele entra</small></span></label>
     <label class="chk"><input type="checkbox" id="pl2" ${p.leve2 ? 'checked' : ''}><span>Leve 2: 2ª unidade pela metade<small>A cada 2 unidades, a segunda sai com 50% de desconto, direto no total (sabores se somam)</small></span></label>
     <div class="two"><div><label class="lbl" for="pold">Preço antigo (opcional)</label><input id="pold" type="number" step="0.01" min="0" placeholder="Aparece riscado" value="${p.oldPrice || ''}"></div><div></div></div>
@@ -842,6 +846,7 @@ const logEntry = (it, type, qty, date, note) => ({ id: uid(), date, productId: i
 const stockMsg = (e) => String(e.message).replace('ESTOQUE:', '');
 
 function tabEst() {
+  if (!ESTOQUE_ATIVO) { $('#tab').innerHTML = '<div class="panel"><h3>Controle de estoque pausado</h3><p class="lead">As vendas não descontam mais o estoque, e o cliente compra mesmo que o produto não esteja lançado. Os dados antigos ficaram guardados.</p><p class="hint">Quando quiserem voltar a controlar (de preferência com todas as vendas passando pelo sistema), é só pedir: faremos um inventário e o controle volta a funcionar.</p></div>'; return; }
   const items = stockItems(), log = Store.data.stockLog.slice().sort((a, b) => b.createdAt - a.createdAt).slice(0, 20);
   $('#tab').innerHTML = `<div class="toolbar"><button class="btn" onclick="prodDia()">+ Lançar produção do dia</button><button class="btn sec" onclick="adjStock()">Perda / contagem</button></div>
     ${items.length ? projecao(items) : ''}
@@ -1157,7 +1162,7 @@ function tabRes() {
     <div class="cards"><div class="stat click" onclick="detail('vendido')"><span>Vendido</span><b>${money(vendas)}</b></div><div class="stat click" onclick="detail('recebido')"><span>Recebido</span><b>${money(recebido)}</b></div><div class="stat click" onclick="detail('areceber')"><span>A receber</span><b class="c-warn">${money(areceber)}</b></div>
     <div class="stat click" onclick="detail('compras')"><span>Gasto em compras</span><b>${money(compras)}</b></div><div class="stat click" onclick="detail('caixa')"><span>Caixa (recebido − compras)</span><b class="${cor(caixa)}">${money(caixa)}</b></div>
     <div class="stat click" onclick="detail('lucro')"><span>Lucro estimado</span><b class="${cor(lucro)}">${money(lucro)}</b><span>${semCusto ? 'faltam custos nos produtos' : pct.toFixed(0) + '% de margem'}</span></div>
-    <div class="stat click" onclick="detail('perdas')"><span>Perdas (a custo)</span><b>${money(perdas)}</b></div><div class="stat click" onclick="detail('parado')"><span>Estoque guardado (a custo)</span><b>${money(parado)}</b></div></div>
+    ${ESTOQUE_ATIVO ? `<div class="stat click" onclick="detail('perdas')"><span>Perdas (a custo)</span><b>${money(perdas)}</b></div><div class="stat click" onclick="detail('parado')"><span>Estoque guardado (a custo)</span><b>${money(parado)}</b></div>` : ''}</div>
     ${semCusto ? '<div class="panel"><small>Para ver o lucro certo, informe o <b>custo unitário</b> (quanto custa fazer 1 unidade) em Produtos → Editar.</small></div>' : ''}
     <div class="panel"><h3>Lucro por produto</h3><table><tr><th>Produto</th><th class="n">Qtd</th><th class="n">Vendido</th><th class="n">Lucro</th><th class="n">Margem</th></tr>
     ${Object.entries(byProd).sort((a, b) => b[1].rev - a[1].rev).map(([n, r]) => `<tr><td>${esc(n)}</td><td class="n">${r.q}</td><td class="n">${money(r.rev)}</td><td class="n">${r.cost ? money(r.rev - r.cost) : '—'}</td><td class="n">${r.cost ? ((1 - r.cost / r.rev) * 100).toFixed(0) + '%' : '—'}</td></tr>`).join('') || '<tr><td colspan=5>Sem vendas</td></tr>'}</table></div>
