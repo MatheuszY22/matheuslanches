@@ -186,5 +186,139 @@
       '<footer>Gerado em ' + new Date(rel.geradoEm + BRT).toISOString().replace('T', ' ').slice(0, 16) + ' (horário de Brasília). Pedidos cancelados não entram. Vendas por fora do sistema só entram se lançadas.</footer></body></html>';
   }
 
-  return { calcular, texto, html, dkOf, addDias, hoje, money, dmy };
+  /* ---------- relatório de um PERÍODO (por padrão: do início do sistema até hoje; ignora o corte de 20/10) ---------- */
+  function periodo(dados, de, ate, agora) {
+    agora = agora || Date.now();
+    const orders = dados.orders || [], compras = dados.purchases || [], products = dados.products || [], customers = dados.customers || [], reviews = dados.reviews || [];
+    const prod = {}; products.forEach((p) => (prod[p.id] = p));
+    const custo = (i) => Number(i.cost || prod[i.productId]?.cost || 0);
+    const primeira = orders.length ? dkOf(Math.min(...orders.map((o) => Number(o.createdAt)))) : hoje();
+    de = de || primeira; ate = ate || dkOf(agora);
+    const emP = (t) => { const d = dkOf(t); return d >= de && d <= ate; };
+    const ped = orders.filter((o) => emP(o.createdAt)), vivos = ped.filter((o) => o.status !== 'cancelled'), canc = ped.filter((o) => o.status === 'cancelled');
+    const pagos = vivos.filter((o) => o.status === 'paid'), abertos = vivos.filter((o) => o.status !== 'paid');
+    const S = (l, f) => r2(l.reduce((a, x) => a + f(x), 0));
+    const vendido = S(vivos, (o) => o.total), recebido = S(pagos, (o) => o.total), pendente = S(abertos, (o) => o.total);
+
+    // por mês
+    const meses = {}; const mes = (k) => (meses[k] ||= { mes: k, pedidos: 0, vendido: 0, recebido: 0, pendente: 0, despesas: 0, dias: new Set() });
+    vivos.forEach((o) => { const m = mes(dkOf(o.createdAt).slice(0, 7)); m.pedidos++; m.vendido = r2(m.vendido + o.total); m.dias.add(dkOf(o.createdAt)); if (o.status === 'paid') m.recebido = r2(m.recebido + o.total); else m.pendente = r2(m.pendente + o.total); });
+    const cp = compras.filter((c) => c.date >= de && c.date <= ate); cp.forEach((c) => { const m = mes(String(c.date).slice(0, 7)); m.despesas = r2(m.despesas + Number(c.value)); });
+    const porMes = Object.values(meses).sort((a, b) => a.mes.localeCompare(b.mes)).map((m) => ({ ...m, diasComVenda: m.dias.size, dias: undefined }));
+
+    // produtos
+    const pr = {}; let lucro = 0, semCusto = 0, unidades = 0;
+    vivos.forEach((o) => (o.items || []).forEach((i) => { const L = (pr[i.name] ||= { nome: i.name, un: 0, receita: 0, custo: 0, semCusto: false }); const q = Number(i.qty || 0), c = custo(i); L.un += q; L.receita = r2(L.receita + receitaItem(i)); L.custo = r2(L.custo + c * q); if (!c) { L.semCusto = true; semCusto += q; } unidades += q; lucro += receitaItem(i) - c * q; }));
+    const produtos = Object.values(pr).sort((a, b) => b.receita - a.receita);
+    const nuncaVendidos = products.filter((p) => p.active !== false && !pr[p.name]).map((p) => p.name);
+
+    // clientes
+    const cl = {}; vivos.forEach((o) => { const k = norm(o.customer); const c = (cl[k] ||= { cliente: o.customer, pedidos: 0, vendido: 0, pendente: 0, ultima: '' }); c.pedidos++; c.vendido = r2(c.vendido + o.total); if (o.status !== 'paid') c.pendente = r2(c.pendente + o.total); const d = dkOf(o.createdAt); if (d > c.ultima) c.ultima = d; });
+    const clientes = Object.values(cl).sort((a, b) => b.vendido - a.vendido);
+    const recorrentes = clientes.filter((c) => c.pedidos >= 2).length;
+    const inativos = clientes.filter((c) => c.ultima && Math.floor((new Date(ate + 'T12:00:00Z') - new Date(c.ultima + 'T12:00:00Z')) / DIA) > 14 && c.pedidos >= 2).length;
+
+    // dias, semana, horas, formas
+    const porDia = {}; vivos.forEach((o) => { const d = dkOf(o.createdAt); porDia[d] = r2((porDia[d] || 0) + o.total); });
+    const dias = Object.entries(porDia).map(([d, v]) => ({ data: d, vendido: v })).sort((a, b) => b.vendido - a.vendido);
+    const sem = Array.from({ length: 7 }, (_, d) => ({ dia: SEMANA[d], total: 0, dias: 0 })); dias.forEach((x) => { const s = sem[dowOf(x.data)]; s.total = r2(s.total + x.vendido); s.dias++; });
+    const semanaMedia = sem.map((s) => ({ dia: s.dia, media: s.dias ? r2(s.total / s.dias) : 0, dias: s.dias }));
+    const horas = Array(24).fill(0); vivos.forEach((o) => { horas[horaOf(o.createdAt)]++; });
+    const formas = {}; pagos.forEach((o) => { const f = forma(o); formas[f] = r2((formas[f] || 0) + Number(o.total)); });
+    const idades = { ate3: 0, d4a7: 0, d8a30: 0, mais30: 0 }; abertos.forEach((o) => { const d = Math.floor((agora - Number(o.createdAt)) / DIA), v = Number(o.total); if (d <= 3) idades.ate3 += v; else if (d <= 7) idades.d4a7 += v; else if (d <= 30) idades.d8a30 += v; else idades.mais30 += v; });
+    Object.keys(idades).forEach((k) => (idades[k] = r2(idades[k])));
+    const devedores = clientes.filter((c) => c.pendente > 0).sort((a, b) => b.pendente - a.pendente);
+
+    // despesas
+    const cat = {}; cp.forEach((c) => { cat[c.category || 'Outros'] = r2((cat[c.category || 'Outros'] || 0) + Number(c.value)); });
+    const despesas = { total: S(cp, (c) => c.value), lancamentos: cp.length, porCategoria: cat };
+
+    // semanas (tendência)
+    const ult = (n) => { const ini = addDias(ate, -(7 * n - 1)); return S(vivos.filter((o) => { const d = dkOf(o.createdAt); return d >= ini && d <= ate; }), (o) => o.total); };
+    const q4 = ult(4), q8 = ult(8) - q4;
+    const av = { total: reviews.length, media: reviews.length ? r2(reviews.reduce((a, r) => a + r.stars, 0) / reviews.length) : null, baixas: reviews.filter((r) => r.stars <= 2).length, sugestoes: reviews.filter((r) => r.suggestion).map((r) => r.suggestion) };
+    const corte = Number(dados.resetAt || 0), antes = corte ? vivos.filter((o) => Number(o.createdAt) < corte) : [];
+    const pendenteAntesCorte = r2(antes.filter((o) => o.status !== 'paid').reduce((a, o) => a + o.total, 0));
+
+    const rel = { de, ate, geradoEm: agora, diasNoPeriodo: Math.round((new Date(ate + 'T12:00:00Z') - new Date(de + 'T12:00:00Z')) / DIA) + 1, diasComVenda: dias.length, corte: corte ? dkOf(corte) : null,
+      vendas: { pedidos: vivos.length, vendido, recebido, pendente, cancelados: canc.length, valorCancelados: S(canc, (o) => o.total), ticketMedio: vivos.length ? r2(vendido / vivos.length) : 0, mediaPorDiaComVenda: dias.length ? r2(vendido / dias.length) : 0, unidades,
+        lucroEstimado: unidades > 0 && semCusto >= unidades ? null : r2(lucro), unidadesSemCusto: semCusto, pctRecebido: vendido ? Math.round((recebido / vendido) * 100) : 0 },
+      porMes, produtos, nuncaVendidos, clientes: { distintos: clientes.length, recorrentes, inativos, novosCadastros: customers.filter((c) => c.createdAt && emP(c.createdAt)).length, top: clientes.slice(0, 10) }, formas, semana: semanaMedia, melhoresDias: dias.slice(0, 5), pisoDias: dias.slice(-3).reverse(),
+      horas, horaPico: Math.max(...horas) > 0 ? horas.indexOf(Math.max(...horas)) : null, pendencias: { total: pendente, pedidos: abertos.length, idades, devedores: devedores.slice(0, 10), antesDoCorte: pendenteAntesCorte, informados: abertos.filter((o) => o.clientPaid).length, valorInformados: S(abertos.filter((o) => o.clientPaid), (o) => o.total) },
+      despesas, avaliacoes: av, tendencia: { ultimas4: q4, anteriores4: r2(q8) } };
+    rel.dicas = dicasPeriodo(rel);
+    return rel;
+  }
+
+  function dicasPeriodo(rel) {
+    const D = [], add = (n, t) => D.push({ nivel: n, texto: t }), v = rel.vendas, pe = rel.pendencias, c = rel.clientes;
+    const inad = v.vendido ? Math.round((pe.total / v.vendido) * 100) : 0;
+    add(inad > 15 ? 'alerta' : 'dica', 'Inadimplência: ' + money(pe.total) + ' (' + inad + '% de tudo que foi vendido) está sem pagamento, em ' + pe.pedidos + ' pedido(s). ' + (pe.idades.mais30 + pe.idades.d8a30 > 0 ? money(pe.idades.mais30 + pe.idades.d8a30) + ' têm mais de 7 dias. ' : '') + (pe.informados ? pe.informados + ' pedidos (' + money(pe.valorInformados) + ') são de clientes que avisaram que pagaram: confira o extrato e dê baixa, pois parte disso já pode ter sido recebida.' : 'Cobre ou cancele os antigos.'));
+    if (pe.devedores.length) add('dica', 'Maiores valores em aberto: ' + pe.devedores.slice(0, 5).map((d) => d.cliente + ' ' + money(d.pendente)).join('; ') + '.');
+    const tx = v.pedidos + v.cancelados ? Math.round((v.cancelados / (v.pedidos + v.cancelados)) * 100) : 0;
+    if (tx >= 8) add('alerta', tx + '% dos pedidos foram cancelados (' + v.cancelados + '). Costuma ser pagamento que não concluiu ou pedido refeito: vale simplificar o pagamento.');
+    if (rel.tendencia.anteriores4 > 0) { const d = Math.round(((rel.tendencia.ultimas4 - rel.tendencia.anteriores4) / rel.tendencia.anteriores4) * 100); add(d <= -10 ? 'alerta' : d >= 10 ? 'ok' : 'dica', 'Últimas 4 semanas: ' + money(rel.tendencia.ultimas4) + ' vendidos, ' + (d >= 0 ? d + '% a mais' : Math.abs(d) + '% a menos') + ' que as 4 semanas anteriores (' + money(rel.tendencia.anteriores4) + ').'); }
+    const dd = rel.semana.filter((s) => s.dias >= 2).sort((a, b) => b.media - a.media);
+    if (dd.length >= 3) add('dica', 'Melhor dia da semana: ' + dd[0].dia + ' (média ' + money(dd[0].media) + '). Mais fraco: ' + dd[dd.length - 1].dia + ' (média ' + money(dd[dd.length - 1].media) + '). Capriche na produção no forte e faça promoção no fraco.');
+    if (rel.horaPico != null) add('dica', 'Maior movimento de pedidos às ' + rel.horaPico + 'h. Deixe a produção pronta antes e divulgue o cardápio no grupo mais cedo.');
+    if (rel.produtos.length >= 3) { const t = rel.produtos.slice(0, 3); add('ok', 'Campeões de receita: ' + t.map((p) => p.nome + ' (' + money(p.receita) + ', ' + p.un + ' un)').join('; ') + '. Garanta estoque e destaque no cardápio.'); }
+    if (rel.nuncaVendidos.length) add('dica', 'Produtos ativos que nunca venderam: ' + rel.nuncaVendidos.slice(0, 8).join(', ') + '. Reveja foto/preço ou retire do cardápio.');
+    const top5 = c.top.slice(0, 5).reduce((a, x) => a + x.vendido, 0), conc = v.vendido ? Math.round((top5 / v.vendido) * 100) : 0;
+    if (conc >= 35) add('dica', 'Seus 5 maiores clientes respondem por ' + conc + '% das vendas. Cuide bem deles (recompensa, avisos) e traga novos.');
+    if (c.inativos > 0) add('dica', c.inativos + ' cliente(s) que compravam repetido não voltam há mais de 14 dias. Mande uma mensagem com a promoção do dia.');
+    if (rel.despesas.lancamentos === 0) add('alerta', 'Nenhuma despesa lançada no período, então o lucro real é desconhecido. Lance as compras em Compras (ingredientes, embalagens, gás).');
+    else { const res = v.recebido - rel.despesas.total; add(res < 0 ? 'alerta' : 'dica', 'Despesas lançadas: ' + money(rel.despesas.total) + ' contra ' + money(v.recebido) + ' recebidos: resultado de caixa ' + money(res) + '. Só vale se todas as compras estiverem lançadas.'); }
+    if (v.lucroEstimado == null) add('alerta', 'Cadastre o custo unitário dos produtos (Produtos → Editar). Sem isso não dá para saber a margem de cada item nem o lucro.');
+    else if (v.unidadesSemCusto) add('dica', v.unidadesSemCusto + ' unidades vendidas sem custo cadastrado: o lucro estimado está superestimado.');
+    if (pe.antesDoCorte > 0) add('dica', 'Dos pendentes, ' + money(pe.antesDoCorte) + ' são de antes do corte de 20/10 (quando vendas e estoque foram zerados). Esses pedidos antigos não aparecem na aba Pendentes: decida se ainda vale cobrar.');
+    if (rel.avaliacoes.media != null) add(rel.avaliacoes.media < 4 ? 'alerta' : 'ok', 'Avaliação média dos clientes: ' + rel.avaliacoes.media + ' estrelas (' + rel.avaliacoes.total + ' avaliações' + (rel.avaliacoes.baixas ? ', ' + rel.avaliacoes.baixas + ' baixas' : '') + ').');
+    if (rel.avaliacoes.sugestoes.length) add('dica', 'Lanches que os clientes pediram: ' + [...new Set(rel.avaliacoes.sugestoes.map((s) => s.trim()).filter(Boolean))].slice(0, 10).join(', ') + '.');
+    const ordem = { alerta: 0, dica: 1, ok: 2 };
+    return D.sort((a, b) => ordem[a.nivel] - ordem[b.nivel]);
+  }
+
+  function textoPeriodo(rel) {
+    const v = rel.vendas, pe = rel.pendencias, L = [];
+    L.push('📚 *Relatório desde o início · ' + dmy(rel.de) + ' a ' + dmy(rel.ate) + '*', '(' + rel.diasNoPeriodo + ' dias, ' + rel.diasComVenda + ' com vendas)', '', '*RESUMO*');
+    L.push('Pedidos: ' + v.pedidos + ' · vendido: *' + money(v.vendido) + '* · ticket médio ' + money(v.ticketMedio));
+    L.push('Recebido: *' + money(v.recebido) + '* (' + v.pctRecebido + '%) · pendente: *' + money(v.pendente) + '*');
+    L.push('Média por dia com venda: ' + money(v.mediaPorDiaComVenda) + ' · cancelados: ' + v.cancelados + ' · unidades: ' + v.unidades);
+    L.push('Despesas lançadas: ' + money(rel.despesas.total) + ' · lucro estimado: ' + (v.lucroEstimado == null ? '— (faltam custos)' : money(v.lucroEstimado)));
+    L.push('', '*POR MÊS*'); rel.porMes.forEach((m) => L.push('• ' + m.mes.split('-').reverse().join('/') + ': ' + m.pedidos + ' ped. · vendido ' + money(m.vendido) + ' · recebido ' + money(m.recebido) + ' · pendente ' + money(m.pendente) + ' · desp. ' + money(m.despesas)));
+    L.push('', '*TOP PRODUTOS (receita)*'); rel.produtos.slice(0, 8).forEach((p) => L.push('• ' + p.nome + ': ' + p.un + ' un · ' + money(p.receita)));
+    L.push('', '*TOP CLIENTES*'); rel.clientes.top.slice(0, 5).forEach((c) => L.push('• ' + c.cliente + ': ' + c.pedidos + ' ped. · ' + money(c.vendido) + (c.pendente ? ' (pendente ' + money(c.pendente) + ')' : '')));
+    L.push('', '*PENDENTES*', money(pe.total) + ' em ' + pe.pedidos + ' pedidos · ' + pe.informados + ' com pagamento informado (' + money(pe.valorInformados) + ')');
+    if (rel.dicas.length) { L.push('', '*DICAS DO ESPECIALISTA*'); rel.dicas.forEach((d) => L.push(ico[d.nivel] + ' ' + d.texto)); }
+    return L.join('\n');
+  }
+
+  function htmlPeriodo(rel, o) {
+    o = o || {}; const v = rel.vendas, pe = rel.pendencias;
+    const card = (t, val, sub) => '<div class="c"><span>' + esc(t) + '</span><b>' + esc(val) + '</b>' + (sub ? '<small>' + esc(sub) + '</small>' : '') + '</div>';
+    const maxMes = Math.max(...rel.porMes.map((m) => m.vendido), 1);
+    const linhasMes = rel.porMes.map((m) => '<tr><td>' + esc(m.mes.split('-').reverse().join('/')) + '</td><td class="n">' + m.pedidos + '</td><td class="n">' + money(m.vendido) + '</td><td class="n">' + money(m.recebido) + '</td><td class="n">' + money(m.pendente) + '</td><td class="n">' + money(m.despesas) + '</td><td><i class="b" style="width:' + Math.round((m.vendido / maxMes) * 100) + '%"></i></td></tr>').join('');
+    const prods = rel.produtos.slice(0, 12).map((p) => '<tr><td>' + esc(p.nome) + '</td><td class="n">' + p.un + '</td><td class="n">' + money(p.receita) + '</td><td class="n">' + (p.custo ? Math.round(((p.receita - p.custo) / p.receita) * 100) + '%' : '—') + '</td></tr>').join('');
+    const cls = rel.clientes.top.map((c) => '<tr><td>' + esc(c.cliente) + '</td><td class="n">' + c.pedidos + '</td><td class="n">' + money(c.vendido) + '</td><td class="n">' + (c.pendente ? money(c.pendente) : '—') + '</td></tr>').join('');
+    const dev = pe.devedores.map((c) => '<tr><td>' + esc(c.cliente) + '</td><td class="n">' + c.pedidos + '</td><td class="n">' + money(c.pendente) + '</td></tr>').join('');
+    const sem = rel.semana.map((s) => '<tr><td>' + esc(s.dia) + '</td><td class="n">' + s.dias + '</td><td class="n">' + money(s.media) + '</td></tr>').join('');
+    const forma2 = Object.entries(rel.formas).map(([k, x]) => card(k, money(x))).join('');
+    const cat = Object.entries(rel.despesas.porCategoria).map(([k, x]) => card(k, money(x))).join('');
+    return '<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>Relatório desde o início</title><style>@page{margin:12mm}*{box-sizing:border-box}body{font-family:Arial,Helvetica,sans-serif;color:#1d1a14;margin:0;font-size:12px}' +
+      'header{display:flex;align-items:center;gap:14px;border-bottom:3px solid #b8923a;padding-bottom:10px;margin-bottom:12px}header img{width:60px;height:60px;border-radius:50%}h1{margin:0;font-size:20px}header small{color:#6b5f48;display:block;margin-top:3px}h2{font-size:13px;text-transform:uppercase;letter-spacing:.08em;color:#8a6a1c;border-bottom:1px solid #d8c9a0;padding-bottom:3px;margin:16px 0 8px;break-after:avoid}' +
+      '.g{display:flex;gap:8px;flex-wrap:wrap}.c{flex:1;min-width:130px;border:1px solid #d8c9a0;border-radius:8px;padding:8px 10px}.c span{color:#6b5f48;font-size:11px;display:block}.c b{font-size:16px;display:block;margin-top:2px}.c small{color:#6b5f48;font-size:10px}' +
+      'table{width:100%;border-collapse:collapse}th,td{padding:5px 6px;border-bottom:1px solid #e3dcc8;text-align:left}th{font-size:10px;text-transform:uppercase;color:#6b5f48}td.n,th.n{text-align:right;white-space:nowrap}.b{display:block;height:8px;background:#b8923a;border-radius:4px}' +
+      '.d{padding:7px 10px;border-left:4px solid #b8923a;background:#f9f4e6;margin:0 0 6px;break-inside:avoid}.d.alerta{border-color:#c0392b;background:#fdecea}.d.ok{border-color:#2e8b57;background:#eaf6ef}.two{display:flex;gap:16px}.two>div{flex:1}footer{margin-top:14px;color:#6b5f48;font-size:10px}</style></head><body>' +
+      '<header>' + (o.logoUrl ? '<img src="' + esc(o.logoUrl) + '" alt="">' : '') + '<div><h1>Relatório desde o início do sistema</h1><small>L&amp;M Lanches · ' + dmy(rel.de) + ' a ' + dmy(rel.ate) + ' · ' + rel.diasNoPeriodo + ' dias (' + rel.diasComVenda + ' com vendas)</small></div></header>' +
+      '<h2>Resumo geral</h2><div class="g">' + card('Vendido', money(v.vendido), v.pedidos + ' pedidos · ticket ' + money(v.ticketMedio)) + card('Recebido', money(v.recebido), v.pctRecebido + '% do vendido') + card('Pendente', money(v.pendente), pe.pedidos + ' pedido(s)') + card('Despesas lançadas', money(rel.despesas.total), rel.despesas.lancamentos + ' lançamentos') + card('Lucro estimado', v.lucroEstimado == null ? '—' : money(v.lucroEstimado), v.lucroEstimado == null ? 'faltam custos' : v.unidadesSemCusto ? 'faltam custos de alguns itens' : 'vendas − custo') + card('Média por dia com venda', money(v.mediaPorDiaComVenda), v.unidades + ' unidades · ' + v.cancelados + ' cancelados') + '</div>' +
+      '<h2>Mês a mês</h2><table><tr><th>Mês</th><th class="n">Pedidos</th><th class="n">Vendido</th><th class="n">Recebido</th><th class="n">Pendente</th><th class="n">Despesas</th><th style="width:22%"></th></tr>' + linhasMes + '</table>' +
+      '<h2>Produtos que mais rendem</h2><table><tr><th>Produto</th><th class="n">Unid.</th><th class="n">Receita</th><th class="n">Margem</th></tr>' + prods + '</table>' +
+      '<div class="two"><div><h2>Melhores clientes</h2><table><tr><th>Cliente</th><th class="n">Ped.</th><th class="n">Vendido</th><th class="n">Pendente</th></tr>' + cls + '</table></div><div><h2>Média por dia da semana</h2><table><tr><th>Dia</th><th class="n">Dias</th><th class="n">Média</th></tr>' + sem + '</table></div></div>' +
+      '<h2>Recebido por forma de pagamento</h2><div class="g">' + (forma2 || '<p>Sem baixas.</p>') + '</div>' +
+      '<h2>Pendentes de pagamento · ' + money(pe.total) + '</h2><div class="g">' + card('Até 3 dias', money(pe.idades.ate3)) + card('4 a 7 dias', money(pe.idades.d4a7)) + card('8 a 30 dias', money(pe.idades.d8a30)) + card('Mais de 30 dias', money(pe.idades.mais30)) + card('Cliente avisou que pagou', money(pe.valorInformados), pe.informados + ' pedido(s)') + '</div><table style="margin-top:8px"><tr><th>Cliente</th><th class="n">Pedidos</th><th class="n">Em aberto</th></tr>' + dev + '</table>' +
+      (cat ? '<h2>Despesas por categoria</h2><div class="g">' + cat + '</div>' : '') +
+      (rel.dicas.length ? '<h2>Dicas do especialista</h2>' + rel.dicas.map((d) => '<div class="d ' + d.nivel + '">' + ico[d.nivel] + ' ' + esc(d.texto) + '</div>').join('') : '') +
+      '<footer>Inclui todos os pedidos desde o início do sistema' + (rel.corte ? ', inclusive os anteriores ao corte de ' + dmy(rel.corte) + ' (quando o estoque e os relatórios foram zerados)' : '') + '. Pedidos cancelados não entram nos valores. Vendas por fora do sistema só entram se lançadas. Gerado em ' + new Date(rel.geradoEm + BRT).toISOString().replace('T', ' ').slice(0, 16) + '.</footer></body></html>';
+  }
+
+  return { calcular, texto, html, periodo, textoPeriodo, htmlPeriodo, dkOf, addDias, hoje, money, dmy };
 });

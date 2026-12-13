@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /* Lê o banco da L&M Lanches (somente leitura) e imprime o fechamento do dia.
    Uso:  node relatorio-cli.js [AAAA-MM-DD] [--json | --texto | --html arquivo.html]
+        node relatorio-cli.js --periodo [DE] [ATE] [--json | --html arquivo.html]   (padrão: do início do sistema até hoje)
    Só usa dados que já são públicos no site (projeto Firebase e chave do app web). Não grava nada. */
 const fs = require('fs'), path = require('path');
 const RelDia = require('./relatorio.js');
@@ -41,7 +42,9 @@ module.exports = { carregar };
 if (require.main === module) {
   (async () => {
     const args = process.argv.slice(2), dk = args.find((a) => /^\d{4}-\d{2}-\d{2}$/.test(a)) || RelDia.hoje();
-    const dados = await carregar(), rel = RelDia.calcular(dados, dk, Date.now());
+    const dados = await carregar();
+    if (args.includes('--periodo')) { const ds = args.filter((a) => /^\d{4}-\d{2}-\d{2}$/.test(a)), rp = RelDia.periodo(dados, ds[0], ds[1], Date.now()); const ih = args.indexOf('--html'); if (ih >= 0) { const f = path.resolve(args[ih + 1] || 'historico.html'); fs.writeFileSync(f, RelDia.htmlPeriodo(rp, { logoUrl: 'https://matheuszy22.github.io/matheuslanches/logo-320.webp' })); console.log('HTML salvo em', f); } else console.log(args.includes('--json') ? JSON.stringify(rp, null, 1) : RelDia.textoPeriodo(rp)); return; }
+    const rel = RelDia.calcular(dados, dk, Date.now());
     const i = args.indexOf('--html');
     if (i >= 0) { const f = path.resolve(args[i + 1] || 'relatorio.html'); fs.writeFileSync(f, RelDia.html(rel, { logoUrl: 'https://matheuszy22.github.io/matheuslanches/logo-320.webp' })); console.log('HTML salvo em', f); }
     else if (args.includes('--json')) console.log(JSON.stringify(rel, null, 1));

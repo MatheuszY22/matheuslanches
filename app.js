@@ -837,7 +837,7 @@ async function saveProd(id) {
 async function delProd(id) { if (!await ask('Excluir este produto?')) return; await Store.remove('products', id); closeModal(); render(); }
 
 /* --- Fechamento do dia: produção diária, vendas, recebido, pendências e dicas (cálculo em relatorio.js) --- */
-const diaDados = () => ({ orders: Store.data.orders, products: Store.data.products, stockLog: Store.data.stockLog, purchases: Store.data.purchases, reviews: Store.data.reviews, customers: Store.data.customers, resetAt: Store.data.settings.resetAt });
+const diaDados = (completo) => ({ orders: completo ? (Store.raw.orders || Store.data.orders) : Store.data.orders, products: Store.data.products, stockLog: Store.data.stockLog, purchases: completo ? (Store.raw.purchases || Store.data.purchases) : Store.data.purchases, reviews: Store.data.reviews, customers: Store.data.customers, resetAt: Store.data.settings.resetAt });
 const diaSel = () => S.diaDk || RelDia.hoje();
 const diaRel = () => RelDia.calcular(diaDados(), diaSel(), Date.now());
 const slugFl = (f) => (f ? String(f).normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-') : '_');
@@ -847,7 +847,7 @@ function tabDia() {
   const card = (t, val, sub, cls) => `<div class="stat"><span>${t}</span><b${cls ? ` class="${cls}"` : ''}>${val}</b>${sub ? `<small>${sub}</small>` : ''}</div>`;
   const linhasProd = p.rows.filter((r) => r.produzido || r.vendido);
   $('#tab').innerHTML = `<div class="diaNav"><button class="btn sec sm" onclick="diaMover(-1)">←</button><div><b>${esc(rel.diaSemana)}, ${RelDia.dmy(rel.data)}</b>${ehHoje ? '' : ' <a href="#" onclick="diaMover(0);return false">ir para hoje</a>'}</div><button class="btn sec sm" onclick="diaMover(1)" ${ehHoje ? 'disabled' : ''}>→</button></div>
-    <div class="toolbar"><button class="btn" onclick="prodDiaNova()">+ Lançar produção do dia</button><button class="btn sec sm" onclick="diaPdf()">📄 PDF</button><button class="btn sec sm" onclick="diaCopiar()">📋 Copiar resumo</button></div>
+    <div class="toolbar"><button class="btn" onclick="prodDiaNova()">+ Lançar produção do dia</button><button class="btn sec sm" onclick="diaPdf()">📄 PDF</button><button class="btn sec sm" onclick="diaCopiar()">📋 Copiar resumo</button><button class="btn sec sm" onclick="histPdf()">📚 Desde o início</button></div>
     <div class="cards">${card('Produzido', p.lancada ? p.unidades + ' un' : 'não lançado', p.lancada ? '' : 'toque em Lançar produção')}${card('Valor se vender tudo', money(p.valorSeVenderTudo), 'produção × preço')}
       ${card('Vendido no dia', money(v.vendido), v.pedidos + ' pedido(s) · ticket ' + money(v.ticketMedio))}${card('Recebido hoje', money(rc.total), rc.pedidos + ' baixa(s)', 'c-ok')}
       ${card('Pendente de pagamento', money(pe.total), pe.pedidos + ' pedido(s) em aberto', 'c-warn')}${card('Lucro estimado', v.lucroEstimado == null ? '—' : money(v.lucroEstimado), v.lucroEstimado == null ? 'cadastre os custos' : v.itensSemCusto ? 'faltam custos de alguns itens' : 'vendas − custo')}</div>
@@ -885,6 +885,13 @@ async function salvarProdDia() {
 }
 function diaPdf() {
   const rel = diaRel(), html = RelDia.html(rel, { logoUrl: new URL('logo-320.webp', location.href).href });
+  const w = window.open('', '_blank');
+  if (!w) return toast('O navegador bloqueou a janela. Permita pop-ups e tente de novo.');
+  w.document.open(); w.document.write(html); w.document.close();
+  setTimeout(() => { try { w.focus(); w.print(); } catch (e) {} }, 700);
+}
+function histPdf() {
+  const rel = RelDia.periodo(diaDados(true), null, null, Date.now()), html = RelDia.htmlPeriodo(rel, { logoUrl: new URL('logo-320.webp', location.href).href });
   const w = window.open('', '_blank');
   if (!w) return toast('O navegador bloqueou a janela. Permita pop-ups e tente de novo.');
   w.document.open(); w.document.write(html); w.document.close();
