@@ -153,7 +153,7 @@ const nameKey = (n) => String(n || '').normalize('NFD').replace(/[̀-ͯ]/g, '').
 const readSess = () => { try { return JSON.parse(localStorage.getItem('lanche-sess')); } catch (e) { return null; } };
 const ADMIN_KEY = ADMINS[sessionStorage.getItem('lanche-admin')] ? sessionStorage.getItem('lanche-admin') : '';
 const IS_ADMIN = !!ADMIN_KEY;
-const S = { user: IS_ADMIN ? ADMINS[ADMIN_KEY].name : readSess()?.name || '', profile: IS_ADMIN ? null : readSess(), admin: IS_ADMIN, tab: 'rel', range: '7', cart: [], askPass: false, step: 'nome', pending: null, openOrders: [], enc: { data: '', obs: '' } };
+const S = { user: IS_ADMIN ? ADMINS[ADMIN_KEY].name : readSess()?.name || '', profile: IS_ADMIN ? null : readSess(), admin: IS_ADMIN, tab: 'dia', range: '7', cart: [], askPass: false, step: 'nome', pending: null, openOrders: [], enc: { data: '', obs: '' } };
 
 /* Confirmação própria (substitui o confirm() do navegador, que alguns celulares e navegadores embutidos bloqueiam,
    deixando o botão sem resposta). Devolve uma Promise: true = Sim, false = Não. */
@@ -684,10 +684,10 @@ async function clientePagou(id) {
 
 /* --- administrador --- */
 function renderAdmin() {
-  const tabs = [['rel', 'Relatórios'], ['res', 'Resultado'], ['vf', 'Venda por fora'], ['prazo', 'Pendentes'], ['enc', 'Encomendas'], ['anun', 'Anúncio'], ['aval', 'Avaliações'], ['cli', 'Clientes'], ['est', 'Estoque'], ['cmp', 'Compras'], ['prod', 'Produtos'], ['cfg', 'Pix'], ['qr', 'QR do cardápio']];
+  const tabs = [['dia', 'Fechamento do dia'], ['rel', 'Relatórios'], ['res', 'Resultado'], ['vf', 'Venda por fora'], ['prazo', 'Pendentes'], ['enc', 'Encomendas'], ['anun', 'Anúncio'], ['aval', 'Avaliações'], ['cli', 'Clientes'], ['est', 'Estoque'], ['cmp', 'Compras'], ['prod', 'Produtos'], ['cfg', 'Pix'], ['qr', 'QR do cardápio']];
   $('#app').innerHTML = `<div class="top"><div class="brand"><img src="icon-96.webp" alt="" class="mini" width="40" height="40"><div><span class="eyebrow">Painel de gestão</span><h1>${esc(S.user)}</h1></div></div><button class="ghost" onclick="logout()">Sair</button></div><div class="wrap">
     <div class="tabs">${tabs.map(([k, t]) => `<button class="${S.tab === k ? 'on' : ''}" onclick="S.tab='${k}';render()">${t}</button>`).join('')}</div><div id="tab"></div></div>`;
-  ({ rel: tabRel, res: tabRes, vf: tabVenda, prazo: tabPrazo, enc: tabEnc, anun: tabAnun, aval: tabAval, cli: tabCli, est: tabEst, cmp: tabCmp, prod: tabProd, cfg: tabCfg, qr: tabQr })[S.tab]();
+  ({ dia: tabDia, rel: tabRel, res: tabRes, vf: tabVenda, prazo: tabPrazo, enc: tabEnc, anun: tabAnun, aval: tabAval, cli: tabCli, est: tabEst, cmp: tabCmp, prod: tabProd, cfg: tabCfg, qr: tabQr })[S.tab]();
 }
 function tabRel() {
   const r = S.range, now = Date.now();
@@ -835,6 +835,62 @@ async function saveProd(id) {
   closeModal(); render(); toast('Produto salvo');
 }
 async function delProd(id) { if (!await ask('Excluir este produto?')) return; await Store.remove('products', id); closeModal(); render(); }
+
+/* --- Fechamento do dia: produção diária, vendas, recebido, pendências e dicas (cálculo em relatorio.js) --- */
+const diaDados = () => ({ orders: Store.data.orders, products: Store.data.products, stockLog: Store.data.stockLog, purchases: Store.data.purchases, reviews: Store.data.reviews, customers: Store.data.customers, resetAt: Store.data.settings.resetAt });
+const diaSel = () => S.diaDk || RelDia.hoje();
+const diaRel = () => RelDia.calcular(diaDados(), diaSel(), Date.now());
+const slugFl = (f) => (f ? String(f).normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-') : '_');
+function diaMover(n) { S.diaDk = n === 0 ? RelDia.hoje() : RelDia.addDias(diaSel(), n); render(); }
+function tabDia() {
+  const rel = diaRel(), v = rel.vendas, p = rel.producao, pe = rel.pendencias, rc = rel.recebido, ehHoje = rel.data === RelDia.hoje();
+  const card = (t, val, sub, cls) => `<div class="stat"><span>${t}</span><b${cls ? ` class="${cls}"` : ''}>${val}</b>${sub ? `<small>${sub}</small>` : ''}</div>`;
+  const linhasProd = p.rows.filter((r) => r.produzido || r.vendido);
+  $('#tab').innerHTML = `<div class="diaNav"><button class="btn sec sm" onclick="diaMover(-1)">←</button><div><b>${esc(rel.diaSemana)}, ${RelDia.dmy(rel.data)}</b>${ehHoje ? '' : ' <a href="#" onclick="diaMover(0);return false">ir para hoje</a>'}</div><button class="btn sec sm" onclick="diaMover(1)" ${ehHoje ? 'disabled' : ''}>→</button></div>
+    <div class="toolbar"><button class="btn" onclick="prodDiaNova()">+ Lançar produção do dia</button><button class="btn sec sm" onclick="diaPdf()">📄 PDF</button><button class="btn sec sm" onclick="diaCopiar()">📋 Copiar resumo</button></div>
+    <div class="cards">${card('Produzido', p.lancada ? p.unidades + ' un' : 'não lançado', p.lancada ? '' : 'toque em Lançar produção')}${card('Valor se vender tudo', money(p.valorSeVenderTudo), 'produção × preço')}
+      ${card('Vendido no dia', money(v.vendido), v.pedidos + ' pedido(s) · ticket ' + money(v.ticketMedio))}${card('Recebido hoje', money(rc.total), rc.pedidos + ' baixa(s)', 'c-ok')}
+      ${card('Pendente de pagamento', money(pe.total), pe.pedidos + ' pedido(s) em aberto', 'c-warn')}${card('Lucro estimado', v.lucroEstimado == null ? '—' : money(v.lucroEstimado), v.lucroEstimado == null ? 'cadastre os custos' : v.itensSemCusto ? 'faltam custos de alguns itens' : 'vendas − custo')}</div>
+    ${linhasProd.length ? `<div class="panel"><h3>Produção × vendas</h3><table><tr><th>Produto</th><th class="n">Prod.</th><th class="n">Vend.</th><th class="n">Sobra</th><th class="n">Receita</th></tr>${linhasProd.map((r) => `<tr><td>${itemName(r.nome, r.flavor)}</td><td class="n">${r.produzido}</td><td class="n">${r.vendido}</td><td class="n ${r.sobra < 0 ? 'low' : ''}">${r.sobra}</td><td class="n">${money(r.receita)}</td></tr>`).join('')}</table><p class="hint">Sobra = produzido − vendido. Vendas por fora só entram se lançadas em "Venda por fora".</p></div>` : ''}
+    ${Object.keys(rc.porForma).length ? `<div class="panel"><h3>Recebido por forma</h3>${Object.entries(rc.porForma).map(([k, x]) => `<div class="row plain"><span>${esc(k)}</span><b>${money(x)}</b></div>`).join('')}</div>` : ''}
+    <div class="panel"><h3>Pendentes de pagamento</h3>${pe.pedidos ? `<p class="lead" style="margin:0 0 8px">${money(pe.total)} em ${pe.pedidos} pedido(s)${pe.informados ? ` · <b>${pe.informados}</b> com pagamento informado, esperando conferência` : ''}.</p>${pe.clientes.slice(0, 6).map((c) => `<div class="row plain"><span>${esc(c.cliente)}<br><small>${c.pedidos} pedido(s) · mais antigo ${c.maisAntigoDias} dia(s)</small></span><b>${money(c.total)}</b></div>`).join('')}<button class="btn sec sm" onclick="S.tab='prazo';render()">Abrir Pendentes</button>` : '<p class="empty">Nenhum pedido pendente.</p>'}</div>
+    <div class="panel"><h3>Dicas do especialista</h3>${rel.dicas.map((d) => `<div class="dica ${d.nivel}">${{ alerta: '⚠️', dica: '💡', ok: '✅' }[d.nivel]} ${esc(d.texto)}</div>`).join('') || '<p class="empty">Sem dicas por enquanto.</p>'}</div>`;
+}
+// Produção do dia: um número por produto/sabor (o total do dia). Salvar de novo corrige o valor, não soma.
+function prodDiaNova() {
+  const dk = diaSel(), rel = diaRel(), atual = {}; rel.producao.rows.forEach((r) => (atual[r.productId + '|' + r.flavor] = r.produzido));
+  const itens = Store.data.products.filter((p) => p.active !== false).sort((a, b) => catOrder(catOf(a)) - catOrder(catOf(b)) || a.name.localeCompare(b.name)).flatMap((p) => (p.flavors?.length ? p.flavors : ['']).map((f) => ({ p, f })));
+  if (!itens.length) return toast('Cadastre produtos primeiro');
+  S.prodItens = itens;
+  modal(`<h2>Produção de ${esc(RelDia.dmy(dk))}</h2><p class="lead"><small>Digite o <b>total produzido no dia</b> de cada item. Se produzir mais depois, volte e corrija o total. Deixe em branco o que não produziu.</small></p>
+    ${itens.map((it, i) => `<div class="row"><span>${itemName(it.p.name, it.f)}<br><small>${money(it.p.price)}</small></span><input class="pq qin" data-i="${i}" type="number" min="0" step="1" inputmode="numeric" placeholder="0" value="${atual[it.p.id + '|' + it.f] || ''}" style="width:90px;margin:0"></div>`).join('')}
+    <div class="stack"><button class="btn" onclick="salvarProdDia()">Salvar produção</button><button class="btn sec" onclick="closeModal()">Cancelar</button></div>`);
+}
+async function salvarProdDia() {
+  const dk = diaSel(), itens = S.prodItens || [], velhos = Store.data.stockLog.filter((l) => l.type === 'producao' && l.date === dk);
+  const ins = [...document.querySelectorAll('.pq')], bt = document.querySelector('.modal .btn:not(.sec)');
+  if (bt) { bt.disabled = true; bt.textContent = 'Salvando…'; }
+  try {
+    for (const el of ins) {
+      const it = itens[Number(el.dataset.i)], q = Math.max(0, Math.floor(Number(el.value) || 0)), id = `prod-${dk}-${it.p.id}-${slugFl(it.f)}`;
+      const antigos = velhos.filter((l) => l.productId === it.p.id && (l.flavor || '') === it.f);
+      const soma = antigos.reduce((a, l) => a + Number(l.qty || 0), 0);
+      if ((q === 0 && !antigos.length) || (antigos.length === 1 && antigos[0].id === id && Number(antigos[0].qty) === q)) continue; // nada mudou
+      for (const l of antigos) if (l.id !== id) await Store.remove('stockLog', l.id); // tira lançamentos antigos do mesmo dia para não somar duas vezes
+      if (q > 0) await Store.put('stockLog', { id, date: dk, productId: it.p.id, productName: it.p.name, flavor: it.f, type: 'producao', qty: q, createdAt: antigos.find((l) => l.id === id)?.createdAt || Date.now(), dia: true });
+      else if (antigos.some((l) => l.id === id)) await Store.remove('stockLog', id);
+    }
+  } catch (e) { if (bt) { bt.disabled = false; bt.textContent = 'Salvar produção'; } return toast('Não foi possível salvar. Tente de novo.'); }
+  closeModal(); render(); toast('Produção salva');
+}
+function diaPdf() {
+  const rel = diaRel(), html = RelDia.html(rel, { logoUrl: new URL('logo-320.webp', location.href).href });
+  const w = window.open('', '_blank');
+  if (!w) return toast('O navegador bloqueou a janela. Permita pop-ups e tente de novo.');
+  w.document.open(); w.document.write(html); w.document.close();
+  setTimeout(() => { try { w.focus(); w.print(); } catch (e) {} }, 700);
+}
+function diaCopiar() { navigator.clipboard.writeText(RelDia.texto(diaRel())).then(() => toast('Resumo copiado! Cole no WhatsApp.'), () => toast('Não foi possível copiar.')); }
 
 /* --- gestão: estoque, compras e resultado --- */
 const rangeFrom = () => (S.range === 'all' ? 0 : S.range === '1' ? new Date().setHours(0, 0, 0, 0) : Date.now() - Number(S.range) * 86400000);
