@@ -683,10 +683,20 @@ async function clientePagou(id) {
 }
 
 /* --- administrador --- */
+// Abas do painel: no computador quebram em linhas (todas visíveis); no celular rolam para o lado, com sombra na ponta quando tem mais abas
+function ajustaAbas() {
+  const t = document.getElementById('admtabs'); if (!t) return;
+  const on = t.querySelector('.on');
+  if (on) t.scrollLeft = Math.max(0, on.offsetLeft - t.clientWidth / 2 + on.clientWidth / 2);
+  const upd = () => { t.classList.toggle('mais', t.scrollLeft + t.clientWidth < t.scrollWidth - 6); t.classList.toggle('ini', t.scrollLeft > 6); };
+  t.onscroll = upd; upd();
+}
 function renderAdmin() {
-  const tabs = [['dia', 'Fechamento do dia'], ['rel', 'Relatórios'], ['res', 'Resultado'], ['vf', 'Venda por fora'], ['prazo', 'Pendentes'], ['enc', 'Encomendas'], ['anun', 'Anúncio'], ['aval', 'Avaliações'], ['cli', 'Clientes'], ['est', 'Estoque'], ['cmp', 'Compras'], ['prod', 'Produtos'], ['cfg', 'Pix'], ['qr', 'QR do cardápio']];
+  const tabs = [['dia', 'Fechamento do dia'], ['rel', 'Relatórios'], ['res', 'Resultado'], ['vf', 'Venda por fora'], ['prazo', 'Pendentes'], ['enc', 'Encomendas'], ['anun', 'Anúncio'], ['aval', 'Avaliações'], ['cli', 'Clientes'], ...(ESTOQUE_ATIVO ? [['est', 'Estoque']] : []), ['cmp', 'Compras'], ['prod', 'Produtos'], ['cfg', 'Pix'], ['qr', 'QR do cardápio']];
   $('#app').innerHTML = `<div class="top"><div class="brand"><img src="icon-96.webp" alt="" class="mini" width="40" height="40"><div><span class="eyebrow">Painel de gestão</span><h1>${esc(S.user)}</h1></div></div><button class="ghost" onclick="logout()">Sair</button></div><div class="wrap">
-    <div class="tabs">${tabs.map(([k, t]) => `<button class="${S.tab === k ? 'on' : ''}" onclick="S.tab='${k}';render()">${t}</button>`).join('')}</div><div id="tab"></div></div>`;
+    <div class="tabs adm" id="admtabs">${tabs.map(([k, t]) => `<button class="${S.tab === k ? 'on' : ''}" onclick="S.tab='${k}';render()">${t}</button>`).join('')}</div><div id="tab"></div></div>`;
+  ajustaAbas();
+  if (!tabs.some(([k]) => k === S.tab)) S.tab = 'dia';
   ({ dia: tabDia, rel: tabRel, res: tabRes, vf: tabVenda, prazo: tabPrazo, enc: tabEnc, anun: tabAnun, aval: tabAval, cli: tabCli, est: tabEst, cmp: tabCmp, prod: tabProd, cfg: tabCfg, qr: tabQr })[S.tab]();
 }
 function tabRel() {
@@ -847,7 +857,7 @@ function tabDia() {
   const card = (t, val, sub, cls) => `<div class="stat"><span>${t}</span><b${cls ? ` class="${cls}"` : ''}>${val}</b>${sub ? `<small>${sub}</small>` : ''}</div>`;
   const linhasProd = p.rows.filter((r) => r.produzido || r.vendido);
   $('#tab').innerHTML = `<div class="diaNav"><button class="btn sec sm" onclick="diaMover(-1)">←</button><div><b>${esc(rel.diaSemana)}, ${RelDia.dmy(rel.data)}</b>${ehHoje ? '' : ' <a href="#" onclick="diaMover(0);return false">ir para hoje</a>'}</div><button class="btn sec sm" onclick="diaMover(1)" ${ehHoje ? 'disabled' : ''}>→</button></div>
-    <div class="toolbar"><button class="btn" onclick="prodDiaNova()">+ Lançar produção do dia</button><button class="btn sec sm" onclick="diaPdf()">📄 PDF</button><button class="btn sec sm" onclick="diaCopiar()">📋 Copiar resumo</button><button class="btn sec sm" onclick="histPdf()">📚 Desde o início</button></div>
+    <div class="toolbar tbdia"><button class="btn" onclick="prodDiaNova()">+ Lançar produção do dia</button><button class="btn sec sm" onclick="diaPdf()">📄 PDF</button><button class="btn sec sm" onclick="diaCopiar()">📋 Copiar resumo</button><button class="btn sec sm" onclick="histPdf()">📚 Desde o início</button></div>
     <div class="cards">${card('Produzido', p.lancada ? p.unidades + ' un' : 'não lançado', p.lancada ? '' : 'toque em Lançar produção')}${card('Valor se vender tudo', money(p.valorSeVenderTudo), 'produção × preço')}
       ${card('Vendido no dia', money(v.vendido), v.pedidos + ' pedido(s) · ticket ' + money(v.ticketMedio))}${card('Recebido hoje', money(rc.total), rc.pedidos + ' baixa(s)', 'c-ok')}
       ${card('Pendente de pagamento', money(pe.total), pe.pedidos + ' pedido(s) em aberto', 'c-warn')}${card('Lucro estimado', v.lucroEstimado == null ? '—' : money(v.lucroEstimado), v.lucroEstimado == null ? 'cadastre os custos' : v.itensSemCusto ? 'faltam custos de alguns itens' : 'vendas − custo')}</div>
